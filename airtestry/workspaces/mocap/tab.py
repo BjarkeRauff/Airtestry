@@ -375,6 +375,7 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         self.view_video_btn.setProperty("variant", "viewportTool")
         self.view_video_btn.setCheckable(True)
         self.view_video_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.view_video_btn.hide()
 
         self.view_btn_group = QButtonGroup(bar)
         self.view_btn_group.addButton(self.view_rig_btn, 0)

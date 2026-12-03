@@ -37,7 +37,7 @@ Airtestry organizes its pipeline into **8 modular tabs** with one-click cross-ta
 
 | Component | Minimum | Recommended |
 | :--- | :--- | :--- |
-| **OS** | Windows 10 / 11 (64-bit) | Windows 11 (64-bit) |
+| **OS** | Windows 10 / 11 or Linux (64-bit) | Windows 11 or Ubuntu 22.04+ (64-bit) |
 | **GPU** | NVIDIA RTX 3060 / 4060 (**8 GB VRAM**, CUDA 12.1+) | NVIDIA RTX 5060+ (**8–16+ GB VRAM**, CUDA 12.8+, Blackwell for NVFP4) |
 | **System RAM** | **16 GB** (Image, 3D, CHORD, MoGe-2) | **32 GB+** (required for Wan 2.2 Video Gen & CPU Llama-3-8B in Animation) |
 | **Storage** | **15 GB** free SSD space (core models) | **80–120 GB** free NVMe SSD (if installing all 18 models across all 8 workspaces) |

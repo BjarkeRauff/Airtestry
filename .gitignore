@@ -20,9 +20,11 @@ build/
 .DS_Store
 Thumbs.db
 
-# Generated outputs & vendored third-party repos
+# Generated outputs, installer builds & vendored third-party repos
 outputs/
 third_party/
+installer/stage/
+installer/dist/
 
 # User-imported HDRIs & custom 3D preview meshes (keep README guides)
 assets/hdris/*

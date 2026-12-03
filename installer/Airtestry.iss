@@ -36,6 +36,8 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayName={#MyAppName}
+SetupIconFile=..\airtestry\theme\airtestry.ico
+UninstallDisplayIcon={app}\airtestry\theme\airtestry.ico
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -47,10 +49,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\main.py"""; WorkingDir: "{app}"; Comment: "Launch Airtestry 3D Art AI Studio"
-Name: "{group}\Airtestry (Console Log)"; Filename: "{app}\LaunchAirtestry.bat"; WorkingDir: "{app}"; Comment: "Launch Airtestry with terminal log output"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\main.py"""; WorkingDir: "{app}"; IconFilename: "{app}\airtestry\theme\airtestry.ico"; Comment: "Launch Airtestry 3D Art AI Studio"
+Name: "{group}\Airtestry (Console Log)"; Filename: "{app}\LaunchAirtestry.bat"; WorkingDir: "{app}"; IconFilename: "{app}\airtestry\theme\airtestry.ico"; Comment: "Launch Airtestry with terminal log output"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\main.py"""; WorkingDir: "{app}"; Tasks: desktopicon; Comment: "Launch Airtestry 3D Art AI Studio"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\main.py"""; WorkingDir: "{app}"; IconFilename: "{app}\airtestry\theme\airtestry.ico"; Tasks: desktopicon; Comment: "Launch Airtestry 3D Art AI Studio"
 
 [Run]
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\main.py"""; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent

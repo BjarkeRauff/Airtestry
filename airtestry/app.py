@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ctypes
+from pathlib import Path
 import sys
 
-from PySide6.QtGui import QSurfaceFormat
+from PySide6.QtGui import QIcon, QSurfaceFormat
 from PySide6.QtWidgets import QApplication
 
 from airtestry.backends.animation import register_builtin_animation_models
@@ -42,6 +44,19 @@ def create_application(argv: list[str] | None = None) -> tuple[QApplication, Mai
     app = QApplication(argv if argv is not None else sys.argv)
     app.setApplicationName("Airtestry")
     app.setOrganizationName("Airtestry")
+
+    # Set Windows AppUserModelID so the taskbar displays the Airtestry logo cleanly
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Airtestry.Studio.1")
+        except Exception:  # noqa: BLE001
+            pass
+
+    icon_path = Path(__file__).resolve().parent / "theme" / "airtestry.ico"
+    if not icon_path.is_file():
+        icon_path = Path(__file__).resolve().parent / "theme" / "logo.png"
+    if icon_path.is_file():
+        app.setWindowIcon(QIcon(str(icon_path)))
 
     ensure_model_directories()
     apply_theme(app)

@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E222D"/>
+      <stop offset="100%" stop-color="#11131A"/>
+    </linearGradient>
+    <linearGradient id="leftFacet" x1="15%" y1="10%" x2="85%" y2="95%">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="rightFacet" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1E40AF"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Modern dark studio squircle -->
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#bgGrad)" stroke="#2E3546" stroke-width="5"/>
+
+  <!-- Geometric 3D faceted "A" prism -->
+  <!-- Left lit leg -->
+  <polygon points="128,44 54,202 89,202 128,114" fill="url(#leftFacet)"/>
+  <!-- Right shaded leg -->
+  <polygon points="128,44 202,202 167,202 128,114" fill="url(#rightFacet)"/>
+  <!-- Inner 3D facet crossbar (teal-cyan studio accent) -->
+  <polygon points="94,158 162,158 151,182 105,182" fill="url(#accentGrad)"/>
+  <!-- Crisp apex highlight -->
+  <polygon points="128,44 114,76 128,88 142,76" fill="#E0F2FE" fill-opacity="0.9"/>
+</svg>

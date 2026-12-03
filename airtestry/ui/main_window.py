@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -54,10 +56,20 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(16, 0, 18, 0)
         layout.setSpacing(8)
 
-        dot = QLabel(corner)
-        dot.setObjectName("brandDot")
-        dot.setFixedSize(8, 8)
-        layout.addWidget(dot)
+        logo_path = Path(__file__).resolve().parents[1] / "theme" / "logo.png"
+        if logo_path.is_file():
+            logo_lbl = QLabel(corner)
+            logo_pm = QPixmap(str(logo_path)).scaled(
+                20, 20, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+            )
+            logo_lbl.setPixmap(logo_pm)
+            logo_lbl.setFixedSize(20, 20)
+            layout.addWidget(logo_lbl)
+        else:
+            dot = QLabel(corner)
+            dot.setObjectName("brandDot")
+            dot.setFixedSize(8, 8)
+            layout.addWidget(dot)
 
         brand = QLabel("AIRTESTRY", corner)
         brand.setObjectName("brandTitle")

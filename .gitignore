@@ -1,0 +1,53 @@
+.venv/
+.venv_trellis2/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Secrets & local environment files
+.env
+.env.*
+*.token
+*.pem
+*.key
+
+# IDE & OS artifacts
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Generated outputs & vendored third-party repos
+outputs/
+third_party/
+
+# User-imported HDRIs & custom 3D preview meshes (keep README guides)
+assets/hdris/*
+!assets/hdris/README.md
+assets/preview_meshes/*
+!assets/preview_meshes/README.md
+
+# Local AI model weights (keep folder README guides)
+models/**
+!models/
+!models/_imagediffusion/
+!models/_imagediffusion/README.md
+!models/_imagediffusion/*/.gitignore
+!models/_imageupscale/
+!models/_imageupscale/README.md
+!models/_imageupscale/*/.gitignore
+!models/_geometry/
+!models/_geometry/README.md
+!models/_geometry/*/.gitignore
+!models/_animation/
+!models/_animation/README.md
+!models/_animation/*/.gitignore
+!models/_mocap/
+!models/_mocap/README.md
+!models/_mocap/*/.gitignore
+!models/_videogen/
+!models/_videogen/README.md
+!models/_videogen/*/.gitignore

@@ -1,0 +1,1 @@
+"""Video Gen workspace package."""

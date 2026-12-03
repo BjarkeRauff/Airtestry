@@ -4,6 +4,12 @@
 
 ---
 
+## Demo
+
+<!-- Drag and drop outputs/airtestry_demo_github.mp4 here in GitHub's README editor to embed the native inline video player -->
+
+---
+
 ## Workspaces
 
 Airtestry organizes its pipeline into **8 modular tabs** with one-click cross-tab routing (**Send to →**):

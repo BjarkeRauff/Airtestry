@@ -1,7 +1,3 @@
-
-
-
-
 # Airtestry — Local 3D Art AI Studio
 
 **Airtestry** is a standalone, offline-first PySide6 desktop AI studio built for 3D artists, lookdev artists, and technical animators. Designed to run locally on **8 GB VRAM consumer GPUs** (such as an NVIDIA RTX 5060), it unifies concept generation, image editing, upscaling, video generation, 3D mesh & PBR material creation, text-to-animation, and single-video motion capture in one native dark studio interface.
@@ -10,8 +6,8 @@
 
 ## Demo
 
-<!-- Drag and drop outputs/airtestry_demo_github.mp4 here in GitHub's README editor to embed the native inline video player -->
 https://github.com/user-attachments/assets/cac22eb5-73a6-450d-9ec2-1f971f6c19f0
+
 ---
 
 ## Workspaces

@@ -118,6 +118,21 @@ class ImageGenWorkspaceTab(BaseWorkspaceTab):
         self.model_status_label.setWordWrap(True)
         layout.addWidget(self.model_status_label)
 
+        # Resolution section
+        res_label = QLabel("RESOLUTION", panel)
+        res_label.setObjectName("sectionLabel")
+        layout.addWidget(res_label)
+
+        self.resolution_dropdown = QComboBox(panel)
+        self.resolution_dropdown.setObjectName("modelDropdown")
+        self.resolution_dropdown.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.resolution_dropdown.addItem("1024 × 1024 (High Quality)", userData=(1024, 1024))
+        self.resolution_dropdown.addItem("768 × 768 (Balanced / Fast)", userData=(768, 768))
+        self.resolution_dropdown.addItem("512 × 512 (Quick Draft)", userData=(512, 512))
+        self.resolution_dropdown.addItem("1024 × 576 (16:9 Wide)", userData=(1024, 576))
+        self.resolution_dropdown.addItem("576 × 1024 (9:16 Portrait)", userData=(576, 1024))
+        layout.addWidget(self.resolution_dropdown)
+
         # Prompt section
         prompt_label = QLabel("PROMPT", panel)
         prompt_label.setObjectName("sectionLabel")
@@ -280,6 +295,7 @@ class ImageGenWorkspaceTab(BaseWorkspaceTab):
     def _set_busy(self, busy: bool) -> None:
         self.generate_button.setEnabled(not busy)
         self.model_dropdown.setEnabled(not busy)
+        self.resolution_dropdown.setEnabled(not busy)
         self.generate_button.setText("Generating..." if busy else "Generate Image")
 
     def unload_model(self) -> None:
@@ -311,7 +327,9 @@ class ImageGenWorkspaceTab(BaseWorkspaceTab):
             top_window.release_other_workspace_models(exclude_tab_id=self.tab_id)
 
         model = self._get_or_create_model(model_id)
-        request = GenerationRequest(prompt=prompt)
+        res_data = self.resolution_dropdown.currentData()
+        width, height = res_data if isinstance(res_data, tuple) else (None, None)
+        request = GenerationRequest(prompt=prompt, width=width, height=height)
 
         self._set_busy(True)
         self._set_status(f"Preparing {model.display_name}...")

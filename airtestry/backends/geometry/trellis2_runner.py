@@ -91,6 +91,48 @@ def _remove_background_local(image):
     return rgba
 
 
+def _ground_and_freeze_mesh(mesh_or_scene):
+    """Bake transforms, center X/Z, place Y-min on Y=0 grid, and freeze pivot at world (0,0,0)."""
+    import numpy as np
+    import trimesh
+
+    if isinstance(mesh_or_scene, trimesh.Scene):
+        # Bake any existing scene node transforms into geometry vertices first
+        baked_geoms = []
+        for node_name in list(mesh_or_scene.graph.nodes_geometry):
+            tf, geom_name = mesh_or_scene.graph[node_name]
+            geom = mesh_or_scene.geometry.get(geom_name)
+            if isinstance(geom, trimesh.Trimesh) and len(geom.vertices) > 0:
+                g = geom.copy()
+                if tf is not None and not np.allclose(tf, np.eye(4)):
+                    g.apply_transform(tf)
+                baked_geoms.append((geom_name, g))
+        if not baked_geoms:
+            return mesh_or_scene
+        all_v = np.concatenate([g.vertices for _, g in baked_geoms], axis=0)
+        vmin = all_v.min(axis=0)
+        vmax = all_v.max(axis=0)
+        offset = np.array(
+            [0.5 * (vmin[0] + vmax[0]), vmin[1], 0.5 * (vmin[2] + vmax[2])],
+            dtype=np.float64,
+        )
+        new_scene = trimesh.Scene()
+        for name, g in baked_geoms:
+            g.vertices = (g.vertices - offset).astype(np.float32)
+            new_scene.add_geometry(g, node_name=name, geom_name=name, transform=np.eye(4))
+        return new_scene
+
+    if isinstance(mesh_or_scene, trimesh.Trimesh) and len(mesh_or_scene.vertices) > 0:
+        vmin = mesh_or_scene.vertices.min(axis=0)
+        vmax = mesh_or_scene.vertices.max(axis=0)
+        offset = np.array(
+            [0.5 * (vmin[0] + vmax[0]), vmin[1], 0.5 * (vmin[2] + vmax[2])],
+            dtype=np.float64,
+        )
+        mesh_or_scene.vertices = (mesh_or_scene.vertices - offset).astype(np.float32)
+    return mesh_or_scene
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Airtestry standalone TRELLIS.2 runner")
     parser.add_argument("--input", required=True, help="Input image path")
@@ -221,6 +263,7 @@ def main() -> int:
             rot = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], dtype=np.float32)
             verts = verts @ rot.T
             tm = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+            tm = _ground_and_freeze_mesh(tm)
             tm.export(str(output_glb))
         else:
             emit_status(f"Baking PBR textures ({args.texture_size}px) & exporting GLB...")
@@ -235,11 +278,10 @@ def main() -> int:
                 aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
                 decimation_target=args.decimation_target,
                 texture_size=args.texture_size,
-                remesh=True,
-                remesh_band=1,
-                remesh_project=0,
+                remesh=False,
                 verbose=False,
             )
+            glb = _ground_and_freeze_mesh(glb)
             glb.export(str(output_glb))
 
         emit_progress(1, 1, "Complete")

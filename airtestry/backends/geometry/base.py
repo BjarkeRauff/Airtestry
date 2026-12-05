@@ -34,6 +34,7 @@ class GeometryRequest:
     generate_texture: bool = True
     texture_size: int = 1024
     decimation_target: int = 200_000
+    use_ultratex: bool = False
     seed: int = 42
 
     # Ubisoft CHORD Image-to-PBR options

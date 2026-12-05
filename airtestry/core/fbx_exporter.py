@@ -161,15 +161,15 @@ def export_mesh_to_fbx(
     tris = np.asarray(faces, dtype=np.int32)
     if verts.ndim != 2 or verts.shape[1] != 3 or len(verts) == 0:
         raise ValueError("Cannot export empty vertex array to FBX.")
-    if tris.ndim != 2 or tris.shape[1] != 3 or len(tris) == 0:
-        raise ValueError("FBX export requires triangle faces.")
+    if tris.ndim != 2 or tris.shape[1] not in (3, 4) or len(tris) == 0:
+        raise ValueError("FBX export requires triangle (Nx3) or quad (Nx4) faces.")
 
     # Convert meters -> centimeters (standard FBX 1 unit = 1 cm)
     verts_cm = verts * 100.0
 
     # FBX PolygonVertexIndex encodes end-of-polygon index as bitwise complement (-idx - 1)
     poly_idx = tris.copy()
-    poly_idx[:, 2] = -(poly_idx[:, 2] + 1)
+    poly_idx[:, -1] = -(poly_idx[:, -1] + 1)
 
     # Save sidecar PNG textures next to the .fbx and prepare FBX Video/Texture nodes
     tex_channel_map = (

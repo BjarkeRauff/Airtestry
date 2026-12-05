@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from pathlib import Path
 
 from PySide6.QtWidgets import QWidget
 
@@ -21,6 +22,9 @@ class BaseWorkspaceTab(QWidget):
 
     To opt into the cross-tab "Send to..." image menu:
     - Set ``accepts_image_input = True`` and override ``receive_image(image, label)``.
+
+    To opt into the cross-tab "Send 3D Mesh to..." menu:
+    - Set ``accepts_mesh_input = True`` and override ``receive_mesh(mesh_path, label)``.
     """
 
     tab_id: str = ""
@@ -28,6 +32,7 @@ class BaseWorkspaceTab(QWidget):
     tab_order: int = 100
     tab_description: str = ""
     accepts_image_input: bool = False
+    accepts_mesh_input: bool = False
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -41,6 +46,9 @@ class BaseWorkspaceTab(QWidget):
 
     def receive_image(self, image: Image.Image, label: str = "Sent Image") -> None:
         """Receive a PIL RGB image sent from another workspace tab."""
+
+    def receive_mesh(self, mesh_path: Path, label: str = "Sent 3D Mesh") -> None:
+        """Receive a 3D mesh file path (.glb/.obj/.fbx) sent from another workspace tab."""
 
     def unload_model(self) -> None:
         """Optional hook to release any loaded GPU/RAM model weights."""

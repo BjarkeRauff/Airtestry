@@ -172,6 +172,10 @@ class SDXLTurboModel(BaseImageDiffusionModel):
             with capture_tqdm_progress(_stage_progress):
                 result = self._i2i_pipe(**kwargs)
         else:
+            if request.width is not None:
+                kwargs["width"] = request.width
+            if request.height is not None:
+                kwargs["height"] = request.height
             _emit(status_cb, f"Generating image with {self.display_name}...")
             _emit_progress(progress_cb, 0, 0, "Denoising")
             with capture_tqdm_progress(_stage_progress):

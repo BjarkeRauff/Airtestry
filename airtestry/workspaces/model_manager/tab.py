@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -36,6 +37,155 @@ from airtestry.workspaces.model_manager.worker import (
     ModelDownloadWorker,
     ModelImportWorker,
 )
+
+
+class _HuggingFaceLoginDialog(QDialog):
+    """Dialog to sign in / sign out of Hugging Face using a Read Access Token."""
+
+    _TOKENS_URL = "https://huggingface.co/settings/tokens"
+
+    def __init__(
+        self,
+        current_username: str | None = None,
+        has_token: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Hugging Face Account")
+        self.setMinimumWidth(480)
+        self.signed_in_username: str | None = current_username
+        self.auth_changed: bool = False
+        self._has_token = has_token
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(12)
+
+        title = QLabel("Hugging Face Sign In", self)
+        title.setObjectName("panelTitle")
+        root.addWidget(title)
+
+        if self._has_token:
+            who = f"@{self.signed_in_username}" if self.signed_in_username else "Signed in (token saved)"
+            status_text = (
+                f"Currently signed in as {who}. Gated Hugging Face models can now use "
+                "fast Quick Download (after accepting each model's license on huggingface.co)."
+            )
+        else:
+            status_text = (
+                "Paste a Hugging Face Read Access Token to unlock fast parallel Quick Download "
+                "for gated models (FLUX.3, CHORD, TRELLIS.2, Llama-3, FLUX.2, etc.).\n"
+                "Your token is saved locally in your user profile (~/.cache/huggingface/token) "
+                "and is never stored inside the project folder."
+            )
+        self._status_lbl = QLabel(status_text, self)
+        self._status_lbl.setObjectName("panelSubtitle")
+        self._status_lbl.setWordWrap(True)
+        root.addWidget(self._status_lbl)
+
+        token_label = QLabel("ACCESS TOKEN (hf_...)", self)
+        token_label.setObjectName("sectionLabel")
+        root.addWidget(token_label)
+
+        token_row = QHBoxLayout()
+        token_row.setContentsMargins(0, 0, 0, 0)
+        token_row.setSpacing(8)
+
+        self._token_input = QLineEdit(self)
+        self._token_input.setPlaceholderText("hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+        self._token_input.setEchoMode(QLineEdit.EchoMode.Password)
+        token_row.addWidget(self._token_input, stretch=1)
+
+        show_cb = QCheckBox("Show", self)
+        show_cb.toggled.connect(
+            lambda checked: self._token_input.setEchoMode(
+                QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
+            )
+        )
+        token_row.addWidget(show_cb)
+        root.addLayout(token_row)
+
+        self._error_lbl = QLabel("", self)
+        self._error_lbl.setStyleSheet("color: #f87171; font-size: 12px;")
+        self._error_lbl.setWordWrap(True)
+        self._error_lbl.hide()
+        root.addWidget(self._error_lbl)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 6, 0, 0)
+        footer.setSpacing(8)
+
+        get_token_btn = QPushButton("Get Access Token ↗", self)
+        get_token_btn.setProperty("variant", "secondary")
+        get_token_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        get_token_btn.clicked.connect(
+            lambda _c=False: QDesktopServices.openUrl(QUrl(self._TOKENS_URL))
+        )
+        footer.addWidget(get_token_btn)
+
+        if self._has_token:
+            signout_btn = QPushButton("Sign Out", self)
+            signout_btn.setProperty("variant", "secondary")
+            signout_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            signout_btn.clicked.connect(self._on_sign_out)
+            footer.addWidget(signout_btn)
+
+        footer.addStretch()
+
+        cancel_btn = QPushButton("Cancel", self)
+        cancel_btn.setProperty("variant", "secondary")
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_btn.clicked.connect(self.reject)
+        footer.addWidget(cancel_btn)
+
+        self._signin_btn = QPushButton("Sign In", self)
+        self._signin_btn.setObjectName("primaryButton")
+        self._signin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._signin_btn.clicked.connect(self._on_sign_in)
+        footer.addWidget(self._signin_btn)
+
+        root.addLayout(footer)
+
+    def _on_sign_in(self) -> None:
+        token = self._token_input.text().strip()
+        if not token:
+            self._error_lbl.setText("Please paste a Hugging Face access token (starts with hf_).")
+            self._error_lbl.show()
+            return
+
+        self._error_lbl.hide()
+        self._signin_btn.setEnabled(False)
+        self._signin_btn.setText("Verifying...")
+        self.repaint()
+
+        try:
+            from huggingface_hub import login, whoami
+
+            info = whoami(token=token)
+            username = info.get("name") or info.get("fullname") or ""
+            login(token=token, add_to_git_credential=False)
+            self.signed_in_username = username or None
+            self.auth_changed = True
+            self.accept()
+        except Exception as exc:  # noqa: BLE001
+            self._error_lbl.setText(f"Sign-in failed: {exc}")
+            self._error_lbl.show()
+        finally:
+            self._signin_btn.setEnabled(True)
+            self._signin_btn.setText("Sign In")
+
+    def _on_sign_out(self) -> None:
+        try:
+            from huggingface_hub import logout
+
+            logout()
+        except Exception:  # noqa: BLE001
+            pass
+        self.signed_in_username = None
+        self.auth_changed = True
+        self.accept()
 
 
 class _ModelChecklistDialog(QDialog):
@@ -367,7 +517,7 @@ class _ModelCardWidget(QFrame):
         elif chosen == act_files:
             self._on_import_files(self.entry)
 
-    def refresh_state(self) -> bool:
+    def refresh_state(self, hf_signed_in: bool = False) -> bool:
         installed = self.entry.is_installed()
         if installed:
             self.status_badge.setText("✓")
@@ -383,8 +533,20 @@ class _ModelCardWidget(QFrame):
             self.status_badge.setToolTip("Not installed")
             approx = f" ({self.entry.approx_size})" if self.entry.approx_size else ""
             self.size_label.setText(f"Not installed{approx}")
-            self.quick_dl_btn.setVisible(not self.entry.gated)
+            can_quick = (
+                (not self.entry.gated)
+                or (hf_signed_in and self.entry.supports_hf_quick_download)
+            )
+            self.quick_dl_btn.setVisible(can_quick)
             self.manual_dl_btn.setVisible(self.entry.gated)
+            if self.entry.gated and hf_signed_in and self.entry.supports_hf_quick_download:
+                self.manual_dl_btn.setToolTip(
+                    f"Open {self.entry.download_url} to accept the model license first"
+                )
+            else:
+                self.manual_dl_btn.setToolTip(
+                    f"Open {self.entry.download_url} in your browser"
+                )
 
         # Re-polish QSS after dynamic objectName change
         self.status_badge.style().unpolish(self.status_badge)
@@ -413,8 +575,11 @@ class ModelManagerWorkspaceTab(BaseWorkspaceTab):
         self._worker: ModelDownloadWorker | ModelImportWorker | None = None
         self._current_stage_label: str = ""
         self._has_initial_refresh: bool = False
+        self._hf_signed_in: bool = False
+        self._hf_username: str | None = None
 
         self._build_ui()
+        self._refresh_hf_auth_state(fetch_username=False)
 
     def on_activated(self) -> None:
         if not self._has_initial_refresh:
@@ -448,6 +613,15 @@ class ModelManagerWorkspaceTab(BaseWorkspaceTab):
         self.summary_label = QLabel("", self)
         self.summary_label.setObjectName("zoomReadout")
         header_row.addWidget(self.summary_label)
+
+        self.hf_auth_btn = QPushButton("HF Sign In", self)
+        self.hf_auth_btn.setProperty("variant", "secondary")
+        self.hf_auth_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hf_auth_btn.setToolTip(
+            "Sign in with a Hugging Face Access Token to enable fast Quick Download for gated models"
+        )
+        self.hf_auth_btn.clicked.connect(self._on_hf_auth_clicked)
+        header_row.addWidget(self.hf_auth_btn)
 
         self.refresh_btn = QPushButton("Refresh", self)
         self.refresh_btn.setProperty("variant", "secondary")
@@ -539,14 +713,60 @@ class ModelManagerWorkspaceTab(BaseWorkspaceTab):
         self._progress_container.hide()
         root.addWidget(self._progress_container)
 
-    def on_activated(self) -> None:
-        self.refresh_all()
+    def _refresh_hf_auth_state(self, fetch_username: bool = False) -> None:
+        token: str | None = None
+        try:
+            from huggingface_hub import get_token
+
+            token = get_token()
+        except Exception:  # noqa: BLE001
+            token = None
+
+        self._hf_signed_in = bool(token)
+        if not self._hf_signed_in:
+            self._hf_username = None
+        elif fetch_username and not self._hf_username:
+            try:
+                from huggingface_hub import whoami
+
+                info = whoami(token=token)
+                self._hf_username = info.get("name") or info.get("fullname") or None
+            except Exception:  # noqa: BLE001
+                pass
+
+        if self._hf_signed_in:
+            label = f"HF: @{self._hf_username}" if self._hf_username else "HF: Signed In"
+            self.hf_auth_btn.setText(label)
+            self.hf_auth_btn.setToolTip("Manage Hugging Face account or sign out")
+        else:
+            self.hf_auth_btn.setText("HF Sign In")
+            self.hf_auth_btn.setToolTip(
+                "Sign in with a Hugging Face Access Token to enable fast Quick Download for gated models"
+            )
+
+    def _on_hf_auth_clicked(self) -> None:
+        self._refresh_hf_auth_state(fetch_username=True)
+        dialog = _HuggingFaceLoginDialog(
+            current_username=self._hf_username,
+            has_token=self._hf_signed_in,
+            parent=self,
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.auth_changed:
+            self._hf_username = dialog.signed_in_username
+            self._refresh_hf_auth_state(fetch_username=False)
+            self.refresh_all()
+            if self._hf_signed_in:
+                who = f" as @{self._hf_username}" if self._hf_username else ""
+                self._set_status(f"Signed in to Hugging Face{who} — gated Quick Download unlocked")
+            else:
+                self._set_status("Signed out of Hugging Face")
 
     def refresh_all(self) -> None:
+        self._refresh_hf_auth_state(fetch_username=False)
         installed_count = 0
         total_bytes = 0
         for card in self._cards:
-            if card.refresh_state():
+            if card.refresh_state(hf_signed_in=self._hf_signed_in):
                 installed_count += 1
             total_bytes += card.entry.disk_size_bytes()
 
@@ -565,6 +785,7 @@ class ModelManagerWorkspaceTab(BaseWorkspaceTab):
 
     def _set_busy(self, busy: bool) -> None:
         self.refresh_btn.setEnabled(not busy)
+        self.hf_auth_btn.setEnabled(not busy)
         for card in self._cards:
             card.set_actions_enabled(not busy)
 

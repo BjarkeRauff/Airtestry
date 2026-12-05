@@ -10,6 +10,8 @@ def register_builtin_workspaces() -> None:
     import airtestry.workspaces.image_edit.tab  # noqa: F401
     import airtestry.workspaces.image_upscale.tab  # noqa: F401
     import airtestry.workspaces.three_d_gen.tab  # noqa: F401
+    import airtestry.workspaces.retopo.tab  # noqa: F401
+    import airtestry.workspaces.unirig.tab  # noqa: F401
     import airtestry.workspaces.animation.tab  # noqa: F401
     import airtestry.workspaces.mocap.tab  # noqa: F401
     import airtestry.workspaces.video_gen.tab  # noqa: F401

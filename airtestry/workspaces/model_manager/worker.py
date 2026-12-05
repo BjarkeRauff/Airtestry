@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import shutil
 
@@ -12,7 +13,7 @@ from airtestry.core.model_catalog import ModelCatalogEntry
 
 
 class ModelDownloadWorker(QObject):
-    """Downloads an ungated Hugging Face model into its Airtestry models/ folder."""
+    """Downloads a Hugging Face model (open or authenticated gated) into its Airtestry models/ folder."""
 
     status_changed = Signal(str)
     progress_changed = Signal(int, int, str)
@@ -34,7 +35,11 @@ class ModelDownloadWorker(QObject):
 
         with cancel_controller.begin_task(f"Download {self._entry.display_name}"):
             try:
-                from huggingface_hub import hf_hub_download, snapshot_download
+                from huggingface_hub import get_token, hf_hub_download, snapshot_download
+
+                # Maximize parallel Xet chunk download throughput
+                os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "1")
+                token = get_token()
 
                 self._entry.local_dir.mkdir(parents=True, exist_ok=True)
                 self.status_changed.emit(f"Downloading {self._entry.display_name}...")
@@ -52,11 +57,13 @@ class ModelDownloadWorker(QObject):
                                 repo_id=self._entry.repo_id,
                                 filename=filename,
                                 local_dir=str(self._entry.local_dir),
+                                token=token,
                             )
                     else:
                         snap_kwargs: dict = {
                             "repo_id": self._entry.repo_id,
                             "local_dir": str(self._entry.local_dir),
+                            "token": token,
                         }
                         if self._entry.hf_allow_patterns:
                             snap_kwargs["allow_patterns"] = self._entry.hf_allow_patterns
@@ -73,7 +80,22 @@ class ModelDownloadWorker(QObject):
             except GenerationCancelledError:
                 self.error_occurred.emit(CANCELLED_SENTINEL)
             except Exception as exc:  # noqa: BLE001
-                self.error_occurred.emit(str(exc))
+                err_text = str(exc)
+                lower = err_text.lower()
+                if self._entry.gated and (
+                    "401" in err_text
+                    or "403" in err_text
+                    or "gated" in lower
+                    or "unauthorized" in lower
+                    or "access to model" in lower
+                ):
+                    err_text = (
+                        f"Hugging Face denied access to {self._entry.repo_id}.\n\n"
+                        "1. Click 'Manual Download ↗' and accept the model license on Hugging Face.\n"
+                        "2. Make sure your HF Access Token has Read permission (via 'HF Sign In').\n\n"
+                        f"Details: {exc}"
+                    )
+                self.error_occurred.emit(err_text)
             finally:
                 self.finished.emit()
 

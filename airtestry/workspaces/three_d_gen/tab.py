@@ -263,6 +263,15 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
         self.texture_checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
         t_layout.addWidget(self.texture_checkbox)
 
+        self.ultratex_checkbox = QCheckBox("Enhance Texture with UltraTex (2K PBR)", self.trellis_options_widget)
+        self.ultratex_checkbox.setChecked(False)
+        self.ultratex_checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ultratex_checkbox.setToolTip(
+            "Runs UltraTex 2K multi-view diffusion after TRELLIS.2 to bake sharper PBR textures "
+            "(requires UltraTex weights in Models -> 3D GEN; 8 GB low-VRAM offloaded)."
+        )
+        t_layout.addWidget(self.ultratex_checkbox)
+
         tex_size_label = QLabel("TEXTURE RESOLUTION", self.trellis_options_widget)
         tex_size_label.setObjectName("sectionLabel")
         t_layout.addWidget(tex_size_label)
@@ -614,6 +623,13 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
         self.generate_button.setCursor(Qt.CursorShape.PointingHandCursor)
         layout.addWidget(self.generate_button)
 
+        self.send_mesh_btn = QPushButton("Send 3D Mesh To ▾", panel)
+        self.send_mesh_btn.setProperty("variant", "secondary")
+        self.send_mesh_btn.setEnabled(False)
+        self.send_mesh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.send_mesh_btn.setToolTip("Send the generated 3D mesh to Retopo or UniRig")
+        layout.addWidget(self.send_mesh_btn)
+
         return panel
 
     def _populate_models(self) -> None:
@@ -644,7 +660,9 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
         self.pbr_view_group.idClicked.connect(self._on_pbr_view_selected)
         self.export_pbr_btn.clicked.connect(lambda _checked=False: self._on_export_pbr_maps())
         self.texture_checkbox.toggled.connect(self.texture_size_dropdown.setEnabled)
+        self.texture_checkbox.toggled.connect(self.ultratex_checkbox.setEnabled)
         self.generate_button.clicked.connect(lambda _checked=False: self._on_generate_clicked())
+        self.send_mesh_btn.clicked.connect(lambda _checked=False: self._on_send_mesh_clicked())
         self.viewport_3d.file_dropped.connect(self.load_image_from_path)
         self.viewport_3d.export_requested.connect(self._on_export_mesh)
         self.save_depth_btn.clicked.connect(lambda _checked=False: self.depth_viewer.save_image())
@@ -1000,6 +1018,7 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
             generate_texture=self.texture_checkbox.isChecked(),
             texture_size=texture_size,
             decimation_target=decimation_target,
+            use_ultratex=self.texture_checkbox.isChecked() and self.ultratex_checkbox.isChecked(),
             pbr_preview_shape=self._pbr_preview_shape,
             pbr_resolution=pbr_resolution,
         )
@@ -1066,6 +1085,7 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
         self.save_normal_btn.setEnabled(has_normal)
         has_pbr = bool(result.pbr_maps)
         self.export_pbr_btn.setEnabled(has_pbr)
+        self.send_mesh_btn.setEnabled(len(result.vertices) > 0 and len(result.faces) > 0)
         if has_pbr:
             self.pbr_view_buttons["3d"].setChecked(True)
             self.view_stack.setCurrentIndex(0)
@@ -1080,6 +1100,50 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
             self._set_status(
                 f"3D ready: {len(result.vertices):,} verts, {len(result.faces):,} tris{fov_note}{pbr_note}"
             )
+
+    def _on_send_mesh_clicked(self) -> None:
+        if self._last_result is None:
+            return
+        top_window = self.window()
+        if not hasattr(top_window, "get_mesh_target_workspaces"):
+            return
+        targets = top_window.get_mesh_target_workspaces(exclude_tab_id=self.tab_id)
+        if not targets:
+            QMessageBox.information(self, "No Target", "No 3D mesh workspaces (Retopo / UniRig) available.")
+            return
+
+        from PySide6.QtWidgets import QMenu
+
+        menu = QMenu(self)
+        actions = {}
+        for tab_id, title in targets:
+            act = menu.addAction(f"Send to {title}")
+            actions[act] = tab_id
+        chosen = menu.exec(self.send_mesh_btn.mapToGlobal(self.send_mesh_btn.rect().bottomLeft()))
+        if chosen not in actions:
+            return
+
+        mesh_path = self._last_result.glb_path
+        if mesh_path is None or not Path(mesh_path).is_file():
+            # Export a temp GLB on demand for MoGe-2 / CHORD meshes
+            import trimesh
+            from airtestry.core.paths import PROJECT_ROOT
+
+            tmp_dir = PROJECT_ROOT / "outputs" / "three_d_gen"
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            mesh_path = tmp_dir / "sent_mesh_temp.glb"
+            tm = trimesh.Trimesh(
+                vertices=self._last_result.vertices,
+                faces=self._last_result.faces,
+                process=False,
+            )
+            tm.export(str(mesh_path))
+
+        top_window.send_mesh_to_workspace(
+            actions[chosen],
+            Path(mesh_path),
+            label=f"3D Gen ({Path(mesh_path).name})",
+        )
 
     def _on_export_pbr_maps(self) -> None:
         if self._last_result is None or not self._last_result.pbr_maps:

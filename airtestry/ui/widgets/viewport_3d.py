@@ -611,6 +611,8 @@ class _GLSceneCanvas(QOpenGLWidget):
         self._tex_height_id: int | None = None
         self._tex_env_id: int | None = None
         self._ebo: int | None = None
+        self._wire_edges: np.ndarray | None = None
+        self._floor_y: float = -1.1
         self._vertex_count: int = 0
         self._index_count: int = 0
 
@@ -630,11 +632,18 @@ class _GLSceneCanvas(QOpenGLWidget):
         normal_image: Image.Image | None = None,
         height_image: Image.Image | None = None,
         preserve_camera: bool = False,
+        wireframe_edges: np.ndarray | None = None,
     ) -> None:
         """Load 3D geometry (+ optional PBR textures), normalize/center, and schedule GPU upload."""
         if len(vertices) == 0:
             self.clear_mesh()
             return
+
+        self._wire_edges = (
+            np.ascontiguousarray(wireframe_edges.reshape(-1), dtype=np.uint32)
+            if wireframe_edges is not None and len(wireframe_edges) > 0
+            else None
+        )
 
         verts = np.ascontiguousarray(vertices, dtype=np.float32)
         # Center using median (robust against depth outliers) and normalize scale
@@ -644,8 +653,12 @@ class _GLSceneCanvas(QOpenGLWidget):
         scale = float(np.percentile(radii, 92)) if len(radii) > 0 else 1.0
         scale = max(scale, 1e-4)
         normalized = np.ascontiguousarray(centered / scale * 1.4, dtype=np.float32)
+        self._floor_y = float(normalized[:, 1].min()) if len(normalized) > 0 else -1.1
 
-        cols = np.ascontiguousarray(colors.clip(0.0, 1.0), dtype=np.float32)
+        if colors is None:
+            cols = np.full((len(verts), 3), 0.78, dtype=np.float32)
+        else:
+            cols = np.ascontiguousarray(colors.clip(0.0, 1.0), dtype=np.float32)
         nrm = normals.astype(np.float32)
         nrm_len = np.maximum(np.linalg.norm(nrm, axis=-1, keepdims=True), 1e-6)
         unit_nrm = np.ascontiguousarray(nrm / nrm_len, dtype=np.float32)
@@ -1019,7 +1032,7 @@ class _GLSceneCanvas(QOpenGLWidget):
     def _draw_grid_and_axes(self) -> None:
         from OpenGL import GL
 
-        grid_y = -1.1
+        grid_y = self._floor_y
         extent = 4
         step = 0.5
 
@@ -1254,7 +1267,7 @@ class _GLSceneCanvas(QOpenGLWidget):
         GL.glActiveTexture(GL.GL_TEXTURE5)
         GL.glBindTexture(GL.GL_TEXTURE_2D, self._shadow_tex_id)
 
-        y = -1.096
+        y = self._floor_y + 0.002
         ext = 4.0
         GL.glBegin(GL.GL_QUADS)
         GL.glVertex3f(-ext, y, -ext)
@@ -1466,13 +1479,27 @@ class _GLSceneCanvas(QOpenGLWidget):
                 GL.glDisableClientState(GL.GL_NORMAL_ARRAY)
                 GL.glDisableClientState(GL.GL_COLOR_ARRAY)
                 GL.glEnable(GL.GL_BLEND)
-                GL.glColor4f(0.12, 0.14, 0.18, 0.45)
-                GL.glPolygonMode(GL.GL_FRONT_AND_BACK, GL.GL_LINE)
-                GL.glEnable(GL.GL_POLYGON_OFFSET_LINE)
-                GL.glPolygonOffset(-1.0, -1.0)
-                GL.glDrawElements(GL.GL_TRIANGLES, self._index_count, GL.GL_UNSIGNED_INT, ctypes.c_void_p(0))
-                GL.glDisable(GL.GL_POLYGON_OFFSET_LINE)
-                GL.glPolygonMode(GL.GL_FRONT_AND_BACK, GL.GL_FILL)
+                GL.glColor4f(0.12, 0.14, 0.18, 0.55)
+                if self._wire_edges is not None and len(self._wire_edges) > 0:
+                    # Draw clean quad perimeter edges (no hidden triangle diagonals!)
+                    GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, 0)
+                    GL.glDepthRange(0.0, 0.9995)
+                    GL.glLineWidth(1.2)
+                    GL.glDrawElements(
+                        GL.GL_LINES,
+                        len(self._wire_edges),
+                        GL.GL_UNSIGNED_INT,
+                        self._wire_edges,
+                    )
+                    GL.glDepthRange(0.0, 1.0)
+                    GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, self._ebo)
+                else:
+                    GL.glPolygonMode(GL.GL_FRONT_AND_BACK, GL.GL_LINE)
+                    GL.glEnable(GL.GL_POLYGON_OFFSET_LINE)
+                    GL.glPolygonOffset(-1.0, -1.0)
+                    GL.glDrawElements(GL.GL_TRIANGLES, self._index_count, GL.GL_UNSIGNED_INT, ctypes.c_void_p(0))
+                    GL.glDisable(GL.GL_POLYGON_OFFSET_LINE)
+                    GL.glPolygonMode(GL.GL_FRONT_AND_BACK, GL.GL_FILL)
                 GL.glDisable(GL.GL_BLEND)
 
             GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, 0)
@@ -1923,6 +1950,7 @@ class Viewport3D(QFrame):
         normal_image: Image.Image | None = None,
         height_image: Image.Image | None = None,
         preserve_camera: bool = False,
+        wireframe_edges: np.ndarray | None = None,
     ) -> None:
         self.canvas.set_mesh_data(
             vertices,
@@ -1935,6 +1963,7 @@ class Viewport3D(QFrame):
             normal_image=normal_image,
             height_image=height_image,
             preserve_camera=preserve_camera,
+            wireframe_edges=wireframe_edges,
         )
         has_geo = len(vertices) > 0
         self.export_btn.setEnabled(has_geo)

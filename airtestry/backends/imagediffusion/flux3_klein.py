@@ -46,6 +46,8 @@ class Flux3ImageKleinModel(BaseImageDiffusionModel):
 
     def __init__(self) -> None:
         self._pipe: Any = None
+        self._low_vram: bool = False
+        self._transformer_offload_mode: str = "none"
 
     def is_loaded(self) -> bool:
         return self._pipe is not None
@@ -160,40 +162,52 @@ class Flux3ImageKleinModel(BaseImageDiffusionModel):
                 _emit(status_cb, f"Configuring GPU/CPU offload ({vram_gb:.1f} GB VRAM)...")
                 _emit_progress(progress_cb, 0, 0, "Configuring GPU offload")
 
-                # Text encoder (~8.3 GB BF16): stream layer-by-layer on <=12 GB cards, then return to CPU
+                # Text encoder (~8.3 GB BF16): stream layer-by-layer with non_blocking transfers
+                # so warm prompt encoding takes ~3s at <1 GB peak VRAM on 8 GB GPUs.
                 text_encoder = getattr(pipe, "text_encoder", None)
                 if isinstance(text_encoder, torch.nn.Module):
-                    te_type = "leaf_level" if vram_gb <= 12.0 else "block_level"
-                    te_kwargs: dict[str, Any] = {
-                        "onload_device": torch.device("cuda"),
-                        "offload_device": torch.device("cpu"),
-                        "offload_type": te_type,
-                    }
-                    if te_type == "block_level":
-                        te_kwargs["num_blocks_per_group"] = 1
-                    apply_group_offloading(text_encoder, **te_kwargs)
+                    if vram_gb <= 12.0:
+                        apply_group_offloading(
+                            text_encoder,
+                            onload_device=torch.device("cuda"),
+                            offload_device=torch.device("cpu"),
+                            offload_type="leaf_level",
+                            non_blocking=True,
+                        )
+                    else:
+                        apply_group_offloading(
+                            text_encoder,
+                            onload_device=torch.device("cuda"),
+                            offload_device=torch.device("cpu"),
+                            offload_type="block_level",
+                            num_blocks_per_group=1,
+                            non_blocking=True,
+                            use_stream=True,
+                        )
 
-                # Transformer (~3.2 GB NVFP4): CUDA-streamed block_level offload keeps
-                # peak VRAM (weights + 1024x1024 activations) safely inside 8 GB VRAM.
-                transformer_mod = getattr(pipe, "transformer", None)
-                if isinstance(transformer_mod, torch.nn.Module):
-                    apply_group_offloading(
-                        transformer_mod,
-                        onload_device=torch.device("cuda"),
-                        offload_device=torch.device("cpu"),
-                        offload_type="block_level",
-                        num_blocks_per_group=1,
-                        non_blocking=True,
-                        use_stream=True,
-                    )
-
-                # VAE (~0.31 GB FP32): keep on CUDA so decode() / post_quant_conv runs on GPU
-                vae_mod = getattr(pipe, "vae", None)
-                if isinstance(vae_mod, torch.nn.Module):
-                    vae_mod.to("cuda")
+                if vram_gb <= 12.0:
+                    # On 8-12 GB GPUs, use sequential GPU residency for Text-to-Image
+                    # (~5.0 GB NVFP4 transformer stays on GPU during denoise, ~6.4 GB peak,
+                    # nearly 2x faster than per-block streaming) and switch to block_level
+                    # streaming only for Image Edit where reference tokens double activation VRAM.
+                    self._low_vram = True
+                    self._transformer_offload_mode = "resident"
+                else:
+                    self._low_vram = False
+                    self._transformer_offload_mode = "none"
+                    transformer_mod = getattr(pipe, "transformer", None)
+                    if isinstance(transformer_mod, torch.nn.Module):
+                        transformer_mod.to("cuda")
+                    vae_mod = getattr(pipe, "vae", None)
+                    if isinstance(vae_mod, torch.nn.Module):
+                        vae_mod.to("cuda")
             else:
+                self._low_vram = False
+                self._transformer_offload_mode = "none"
                 pipe.to("cuda")
         else:
+            self._low_vram = False
+            self._transformer_offload_mode = "none"
             _emit(status_cb, "CUDA GPU not detected — running on CPU (slow)...")
             pipe.to("cpu")
 
@@ -245,6 +259,10 @@ class Flux3ImageKleinModel(BaseImageDiffusionModel):
             _emit(status_cb, f"Generating image with {self.display_name}...")
             _emit_progress(progress_cb, 0, 0, "Encoding prompt (Qwen3-VL)")
 
+        if request.width is not None:
+            kwargs["width"] = request.width
+        if request.height is not None:
+            kwargs["height"] = request.height
         if request.seed is not None:
             kwargs["generator"] = torch.Generator().manual_seed(request.seed)
         if request.num_inference_steps is not None:
@@ -252,7 +270,11 @@ class Flux3ImageKleinModel(BaseImageDiffusionModel):
         if request.guidance_scale is not None:
             kwargs["guidance_scale"] = request.guidance_scale
 
+        if self._low_vram:
+            self._configure_transformer_for_run(use_block_offload=is_edit)
+
         # Hook ModularPipeline sub-blocks so every phase updates the progress bar live
+        # and (on <=12 GB GPUs) swaps transformer/VAE sequentially to maximize speed within 8 GB VRAM.
         stage_labels = {
             "text_encoder": "Encoding prompt (Qwen3-VL)",
             "vae_encoder": "Encoding reference image(s)" if is_edit else "Preparing latents",
@@ -265,9 +287,13 @@ class Flux3ImageKleinModel(BaseImageDiffusionModel):
             else None
         )
         orig_blocks: dict[str, Any] = {}
+        low_vram = self._low_vram
+        transformer_resident = self._transformer_offload_mode == "resident"
+
         class _StageHookProxy:
-            def __init__(self, target: Any, label: str) -> None:
+            def __init__(self, target: Any, key: str, label: str) -> None:
                 self._target = target
+                self._key = key
                 self._label = label
 
             def __getattr__(self, name: str) -> Any:
@@ -276,6 +302,28 @@ class Flux3ImageKleinModel(BaseImageDiffusionModel):
             def __call__(self, pipeline: Any, state: Any) -> Any:
                 _emit(status_cb, f"{self._label}...")
                 _emit_progress(progress_cb, 0, 0, self._label)
+                if low_vram:
+                    if self._key == "text_encoder":
+                        if transformer_resident and hasattr(pipeline, "transformer"):
+                            pipeline.transformer.to("cpu")
+                        if hasattr(pipeline, "vae"):
+                            pipeline.vae.to("cpu")
+                        torch.cuda.empty_cache()
+                    elif self._key == "vae_encoder":
+                        if hasattr(pipeline, "vae"):
+                            pipeline.vae.to("cuda", non_blocking=True)
+                    elif self._key == "denoise":
+                        if hasattr(pipeline, "vae"):
+                            pipeline.vae.to("cpu")
+                        torch.cuda.empty_cache()
+                        if transformer_resident and hasattr(pipeline, "transformer"):
+                            pipeline.transformer.to("cuda", non_blocking=True)
+                    elif self._key == "decode":
+                        if transformer_resident and hasattr(pipeline, "transformer"):
+                            pipeline.transformer.to("cpu")
+                        torch.cuda.empty_cache()
+                        if hasattr(pipeline, "vae"):
+                            pipeline.vae.to("cuda", non_blocking=True)
                 return self._target(pipeline, state)
 
         if sub_blocks is not None:
@@ -283,7 +331,7 @@ class Flux3ImageKleinModel(BaseImageDiffusionModel):
                 if key in sub_blocks:
                     orig = sub_blocks[key]
                     orig_blocks[key] = orig
-                    sub_blocks[key] = _StageHookProxy(orig, stage_label)
+                    sub_blocks[key] = _StageHookProxy(orig, key, stage_label)
 
         def _stage_progress(current: int, total: int, desc: str) -> None:
             _emit_progress(progress_cb, current, total, desc or "Denoising")
@@ -295,6 +343,12 @@ class Flux3ImageKleinModel(BaseImageDiffusionModel):
             if sub_blocks is not None:
                 for key, orig in orig_blocks.items():
                     sub_blocks[key] = orig
+            if low_vram and self._pipe is not None:
+                if transformer_resident and hasattr(self._pipe, "transformer"):
+                    self._pipe.transformer.to("cpu")
+                if hasattr(self._pipe, "vae"):
+                    self._pipe.vae.to("cpu")
+                torch.cuda.empty_cache()
 
         images = result.images if hasattr(result, "images") else result
         if not images:
@@ -307,9 +361,45 @@ class Flux3ImageKleinModel(BaseImageDiffusionModel):
         _emit_progress(progress_cb, 1, 1, "Complete")
         return image.convert("RGB")
 
+    def _configure_transformer_for_run(self, *, use_block_offload: bool) -> None:
+        """Switch between fast GPU residency (T2I) and safe block-level streaming (Image Edit)."""
+        import torch
+        from diffusers.hooks import apply_group_offloading
+
+        transformer_mod = getattr(self._pipe, "transformer", None)
+        if not isinstance(transformer_mod, torch.nn.Module):
+            return
+
+        if use_block_offload:
+            if self._transformer_offload_mode != "block_level":
+                transformer_mod.to("cpu")
+                torch.cuda.empty_cache()
+                apply_group_offloading(
+                    transformer_mod,
+                    onload_device=torch.device("cuda"),
+                    offload_device=torch.device("cpu"),
+                    offload_type="block_level",
+                    num_blocks_per_group=1,
+                    non_blocking=True,
+                    use_stream=True,
+                )
+                self._transformer_offload_mode = "block_level"
+        else:
+            if self._transformer_offload_mode == "block_level":
+                for submod in transformer_mod.modules():
+                    registry = getattr(submod, "_diffusers_hook", None)
+                    if registry is not None:
+                        for hook_name in list(registry.hooks.keys()):
+                            registry.remove_hook(hook_name, recurse=False)
+                transformer_mod.to("cpu")
+                torch.cuda.empty_cache()
+            self._transformer_offload_mode = "resident"
+
     def unload(self) -> None:
         """Unload pipeline and free GPU cache."""
         self._pipe = None
+        self._low_vram = False
+        self._transformer_offload_mode = "none"
         gc.collect()
         try:
             import torch

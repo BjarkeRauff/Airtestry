@@ -8,6 +8,12 @@ from typing import Callable
 
 from airtestry.backends.animation.kimodo import KimodoSomaModel
 from airtestry.backends.geometry.chord_pbr import ChordPBRModel
+from airtestry.backends.geometry.ultratex_baker import (
+    ULTRATEX_MODELS_DIR,
+    is_ultratex_adapters_downloaded,
+    is_ultratex_backbone_downloaded,
+    is_ultratex_qwen_downloaded,
+)
 from airtestry.backends.geometry.moge_v2 import MoGe2Model
 from airtestry.backends.geometry.trellis2 import Trellis2Model
 from airtestry.backends.imagediffusion.flux3_klein import Flux3ImageKleinModel
@@ -15,6 +21,7 @@ from airtestry.backends.imagediffusion.sdxl_turbo import SDXLTurboModel
 from airtestry.backends.imageupscale.kandinsky_sr import KandinskyImageSRModel
 from airtestry.backends.imageupscale.ultrasharp import UltraSharpUpscaleModel
 from airtestry.backends.mocap.exmr import ExMRMocapModel
+from airtestry.backends.rigging.unirig import SKELETON_CKPT_REL, SKIN_CKPT_REL, UniRigModel
 from airtestry.backends.videogen.wan22_ti2v import Wan22TI2VModel
 
 
@@ -61,6 +68,11 @@ class ModelCatalogEntry:
             return bool(self.is_installed_fn())
         except Exception:  # noqa: BLE001
             return False
+
+    @property
+    def supports_hf_quick_download(self) -> bool:
+        """Return True if this entry can be downloaded via Hugging Face Hub."""
+        return bool(self.repo_id) and "huggingface.co" in self.download_url.lower()
 
     def evaluate_checklist(self) -> list[tuple[ChecklistItem, bool, int]]:
         """Check each required file/folder and return (item, exists, size_bytes)."""
@@ -130,6 +142,7 @@ def get_model_catalog() -> list[ModelCatalogEntry]:
     chord_pbr = ChordPBRModel()
     kimodo = KimodoSomaModel()
     exmr = ExMRMocapModel()
+    unirig = UniRigModel()
     wan22 = Wan22TI2VModel()
 
     return [
@@ -265,6 +278,7 @@ def get_model_catalog() -> list[ModelCatalogEntry]:
             local_dir=chord_pbr.local_dir,
             gated=True,
             is_installed_fn=chord_pbr.is_downloaded,
+            hf_files=["chord_v1.safetensors"],
             import_kind="file",
             import_file_filter="Safetensors (*.safetensors);;All Files (*.*)",
             approx_size="~3.5 GB",
@@ -272,6 +286,80 @@ def get_model_catalog() -> list[ModelCatalogEntry]:
                 ChecklistItem("chord_v1.safetensors", "Ubisoft CHORD v1 weights (~3.5 GB)"),
             ],
             checklist_note="Accept Ubisoft's license on Hugging Face, download chord_v1.safetensors, and click Import... (tiny SD 2.1 JSON configs cache automatically).",
+        ),
+        ModelCatalogEntry(
+            entry_id="ultratex_adapters",
+            workspace_group="Optional 3D Models",
+            display_name="UltraTex 2K PBR Adapters (TRELLIS.2)",
+            description="Optional Stage-2 2K multi-view PBR Albedo & Metallic/Roughness LoRAs + FG-aware decoder.",
+            repo_id="Yibo-Zhang/UltraTex",
+            download_url="https://www.modelscope.ai/models/Yibo-Zhang/UltraTex/files",
+            local_dir=ULTRATEX_MODELS_DIR,
+            gated=True,
+            is_installed_fn=is_ultratex_adapters_downloaded,
+            import_kind="folder",
+            approx_size="~1.5 GB",
+            required_files=[
+                ChecklistItem("flux2/lora/dit_lora.safetensors", "UltraTex FLUX.2 Albedo LoRA"),
+                ChecklistItem("flux2/decoder.pt", "UltraTex FG-Aware 2K VAE Decoder"),
+                ChecklistItem("flux2_mr/lora/dit_lora.safetensors", "UltraTex Metallic/Roughness LoRA (optional)"),
+            ],
+            checklist_note="Download from ModelScope (Yibo-Zhang/UltraTex) into models/_geometry/ultratex/ (keeping flux2/ and flux2_mr/ subfolders).",
+        ),
+        ModelCatalogEntry(
+            entry_id="ultratex_flux2_backbone",
+            workspace_group="Optional 3D Models",
+            display_name="FLUX.2-Klein-Base-9B (UltraTex Backbone)",
+            description="Base FLUX.2-Klein-9B diffusion weights & AutoEncoder required by UltraTex.",
+            repo_id="black-forest-labs/FLUX.2-klein-base-9B",
+            download_url="https://huggingface.co/black-forest-labs/FLUX.2-klein-base-9B/tree/main",
+            local_dir=ULTRATEX_MODELS_DIR / "base" / "flux2",
+            gated=True,
+            is_installed_fn=is_ultratex_backbone_downloaded,
+            hf_files=["flux-2-klein-base-9b.safetensors"],
+            import_kind="file",
+            import_file_filter="Safetensors (*.safetensors);;All Files (*.*)",
+            approx_size="~18.5 GB",
+            required_files=[
+                ChecklistItem("flux-2-klein-base-9b.safetensors", "FLUX.2-Klein-Base-9B weights"),
+                ChecklistItem("ae.safetensors", "FLUX.2 AutoEncoder weights (from FLUX.2-dev)"),
+            ],
+            checklist_note="Import flux-2-klein-base-9b.safetensors and ae.safetensors into models/_geometry/ultratex/base/flux2/.",
+        ),
+        ModelCatalogEntry(
+            entry_id="ultratex_qwen3",
+            workspace_group="Optional 3D Models",
+            display_name="Qwen3-8B (UltraTex Text Encoder)",
+            description="Open Qwen3-8B text encoder used by UltraTex (runs on CPU to keep GPU VRAM < 8 GB).",
+            repo_id="Qwen/Qwen3-8B",
+            download_url="https://huggingface.co/Qwen/Qwen3-8B/tree/main",
+            local_dir=ULTRATEX_MODELS_DIR / "base" / "flux2" / "qwen3-8b",
+            gated=False,
+            is_installed_fn=is_ultratex_qwen_downloaded,
+            import_kind="folder",
+            approx_size="~16 GB",
+            required_files=[
+                ChecklistItem("config.json", "Qwen3-8B model config"),
+                ChecklistItem("tokenizer.json", "Qwen3 tokenizer"),
+            ],
+        ),
+        ModelCatalogEntry(
+            entry_id="unirig_v1",
+            workspace_group="Rigging",
+            display_name="UniRig (Auto Skeleton + Skinning)",
+            description="SIGGRAPH 2025 AI character auto-rigger (3D skeleton + per-vertex skin weights, <= 8 GB VRAM).",
+            repo_id=unirig.repo_id,
+            download_url="https://huggingface.co/VAST-AI/UniRig/tree/main",
+            local_dir=unirig.local_dir,
+            gated=False,
+            is_installed_fn=unirig.is_downloaded,
+            hf_files=[SKELETON_CKPT_REL, SKIN_CKPT_REL],
+            import_kind="folder",
+            approx_size="~2.9 GB",
+            required_files=[
+                ChecklistItem(SKELETON_CKPT_REL, "Stage 1: Articulation-XL Skeleton AR checkpoint"),
+                ChecklistItem(SKIN_CKPT_REL, "Stage 2: Articulation-XL Skinning PTv3 checkpoint"),
+            ],
         ),
         ModelCatalogEntry(
             entry_id="kimodo_soma_rp",

@@ -288,6 +288,18 @@ class Trellis2Model(BaseGeometryModel):
         if not output_glb.is_file():
             raise RuntimeError("TRELLIS.2 completed but no .glb file was produced.")
 
+        if request.use_ultratex:
+            from airtestry.backends.geometry.ultratex_baker import run_ultratex_retexture
+
+            _emit(status_cb, "Starting UltraTex 2K PBR texture pass (8 GB low-VRAM)...")
+            run_ultratex_retexture(
+                glb_path=output_glb,
+                reference_image=request.image,
+                texture_size=max(1024, request.texture_size),
+                status_cb=status_cb,
+                progress_cb=progress_cb,
+            )
+
         _emit(status_cb, "Loading 3D mesh into viewport...")
         result = _load_glb_as_geometry_result(output_glb)
         _emit_progress(progress_cb, 1, 1, "Complete")

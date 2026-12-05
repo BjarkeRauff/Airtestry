@@ -87,6 +87,8 @@ class GenerationRequest:
 
     prompt: str
     images: list[Image.Image] | None = None
+    width: int | None = None
+    height: int | None = None
     seed: int | None = None
     num_inference_steps: int | None = None
     guidance_scale: float | None = None

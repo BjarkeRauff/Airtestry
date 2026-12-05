@@ -23,6 +23,7 @@ GEOMETRY_MODELS_DIR: Path = MODELS_DIR / "_geometry"
 ANIMATION_MODELS_DIR: Path = MODELS_DIR / "_animation"
 MOCAP_MODELS_DIR: Path = MODELS_DIR / "_mocap"
 VIDEO_GEN_MODELS_DIR: Path = MODELS_DIR / "_videogen"
+RIGGING_MODELS_DIR: Path = MODELS_DIR / "_rigging"
 
 
 def ensure_model_directories() -> None:
@@ -33,3 +34,4 @@ def ensure_model_directories() -> None:
     ANIMATION_MODELS_DIR.mkdir(parents=True, exist_ok=True)
     MOCAP_MODELS_DIR.mkdir(parents=True, exist_ok=True)
     VIDEO_GEN_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    RIGGING_MODELS_DIR.mkdir(parents=True, exist_ok=True)

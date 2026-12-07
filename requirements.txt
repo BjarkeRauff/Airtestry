@@ -34,10 +34,11 @@ opencv-python>=4.10.0
 imageio>=2.34.0
 av>=14.0.0
 
-# Image Upscaling
+# Image Upscaling (Kandinsky ImageSR 2.0 pure-Python runtime is vendored under MIT license)
 spandrel>=0.4.0
-# Optional (non-PyPI) — only required if using Kandinsky ImageSR 2.0:
-#   pip install https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF/resolve/main/python/kandinsky_image_sr-1.1.1-py3-none-any.whl
+loguru>=0.7.0
+pydantic>=2.0.0
+click>=8.1.0
 
 # 3D Geometry, Retopo & UV Baking
 trimesh>=4.5.0

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 from pathlib import Path
+import sys
 from typing import Any
 import warnings
 
@@ -90,16 +91,17 @@ class KandinskyImageSRModel(BaseImageUpscaleModel):
 
         self.verify_local_weights()
 
+        vendor_dir = str(Path(__file__).resolve().parent / "_vendor")
+        if vendor_dir not in sys.path:
+            sys.path.append(vendor_dir)
+
         try:
             import torch
             from kandinsky_image_sr import KandinskyImageSRPipeline
         except ImportError as exc:
             raise RuntimeError(
-                "kandinsky-image-sr is an optional non-PyPI package and is not installed.\n\n"
-                "Install it with:\n"
-                "pip install https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF/"
-                "resolve/main/python/kandinsky_image_sr-1.1.1-py3-none-any.whl\n\n"
-                "Or switch to 4x-UltraSharp (Fast), which works out of the box."
+                f"Failed to import kandinsky_image_sr ({exc}). "
+                "Ensure requirements.txt (including loguru, pydantic, click, gguf) is installed."
             ) from exc
 
         has_cuda = torch.cuda.is_available()

@@ -37,6 +37,7 @@ from airtestry.backends.videogen import (
 from airtestry.core.paths import OUTPUTS_DIR
 from airtestry.core.workspace_base import BaseWorkspaceTab
 from airtestry.core.workspace_registry import WorkspaceRegistry
+from airtestry.ui.model_availability import sync_model_dropdown
 from airtestry.workspaces.image_gen.worker import pil_to_qimage
 from airtestry.workspaces.video_gen.worker import VideoGenWorker
 
@@ -407,11 +408,15 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
         return vp
 
     def _populate_models(self) -> None:
-        self.model_combo.clear()
-        for model_cls in VideoGenRegistry.list_models():
-            self.model_combo.addItem(model_cls.display_name, userData=model_cls.model_id)
+        sync_model_dropdown(self.model_combo, VideoGenRegistry.list_models())
+        self._refresh_model_status()
+
+    def on_activated(self) -> None:
+        if self._worker_thread is None:
+            self._populate_models()
 
     def _connect_signals(self) -> None:
+        self.model_combo.currentIndexChanged.connect(self._refresh_model_status)
         self.load_img_btn.clicked.connect(lambda _c=False: self._on_load_image_clicked())
         self.clear_img_btn.clicked.connect(lambda _c=False: self._clear_start_image())
         self.len_combo.currentIndexChanged.connect(self._on_length_preset_changed)
@@ -438,15 +443,21 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
     def _refresh_model_status(self) -> None:
         model_id = self._selected_model_id()
         if not model_id:
+            self._model_ready = False
             self.model_status_label.setText("No video models registered.")
+            self.generate_btn.setEnabled(False)
             return
         model = VideoGenRegistry.create(model_id)
-        if model.is_downloaded():
-            self.model_status_label.setText("✓ Wan 2.2 TI2V-5B installed locally.")
+        self._model_ready = model.is_downloaded()
+        if self._model_ready:
+            self.model_status_label.setText(f"✓ {model.display_name} installed locally.")
+            self.generate_btn.setToolTip("")
         else:
             self.model_status_label.setText(
                 "Not installed. Open Models -> VIDEO GEN and click Quick Download."
             )
+            self.generate_btn.setToolTip("Install a video model in the Models tab first")
+        self.generate_btn.setEnabled((self._worker_thread is None) and self._model_ready)
 
     def showEvent(self, event) -> None:  # type: ignore[override]
         super().showEvent(event)
@@ -519,7 +530,7 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
     # ── Generation Lifecycle ──────────────────────────────────────────
 
     def _set_busy(self, busy: bool, text: str = "") -> None:
-        self.generate_btn.setEnabled(not busy)
+        self.generate_btn.setEnabled((not busy) and getattr(self, "_model_ready", True))
         self.load_img_btn.setEnabled(not busy)
         self.clear_img_btn.setEnabled(not busy and self._start_image is not None)
         self.model_combo.setEnabled(not busy)

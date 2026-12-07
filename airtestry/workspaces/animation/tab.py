@@ -36,6 +36,7 @@ from airtestry.backends.animation.kimodo import KimodoSomaModel
 from airtestry.core.paths import OUTPUTS_DIR
 from airtestry.core.workspace_base import BaseWorkspaceTab
 from airtestry.core.workspace_registry import WorkspaceRegistry
+from airtestry.ui.model_availability import sync_model_dropdown
 from airtestry.ui.widgets.skeleton_viewport_3d import SkeletonViewport3D
 from airtestry.workspaces.animation.worker import AnimationGenWorker
 
@@ -243,9 +244,12 @@ class AnimationWorkspaceTab(BaseWorkspaceTab):
         return panel
 
     def _populate_models(self) -> None:
-        self.model_combo.clear()
-        for model_cls in AnimationRegistry.list_models():
-            self.model_combo.addItem(model_cls.display_name, userData=model_cls.model_id)
+        sync_model_dropdown(self.model_combo, AnimationRegistry.list_models())
+        self._refresh_model_status()
+
+    def on_activated(self) -> None:
+        if self._worker_thread is None:
+            self._populate_models()
 
     def _connect_signals(self) -> None:
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
@@ -271,15 +275,19 @@ class AnimationWorkspaceTab(BaseWorkspaceTab):
     def _refresh_model_status(self) -> None:
         model_id = self._selected_model_id()
         if not model_id:
+            self._model_ready = False
             self.model_status_label.setText("No animation models registered.")
+            self.generate_btn.setEnabled(False)
             return
 
         model = AnimationRegistry.create(model_id)
+        self._model_ready = model.is_downloaded()
         if isinstance(model, KimodoSomaModel):
             has_ckpt = model.is_checkpoint_downloaded()
             has_llama = model.is_llama_downloaded()
             if has_ckpt and has_llama:
                 self.model_status_label.setText("✓ Kimodo-SOMA-RP & Llama-3-8B installed locally.")
+                self.generate_btn.setToolTip("")
             else:
                 missing: list[str] = []
                 if not has_ckpt:
@@ -289,9 +297,12 @@ class AnimationWorkspaceTab(BaseWorkspaceTab):
                 self.model_status_label.setText(
                     f"Missing: {', '.join(missing)}. Open the Models tab to download/import."
                 )
+                self.generate_btn.setToolTip("Install missing Kimodo weights in the Models tab first")
         else:
-            status = "✓ Installed locally." if model.is_downloaded() else "Not installed (see Models tab)."
+            status = "✓ Installed locally." if self._model_ready else "Not installed (see Models tab)."
             self.model_status_label.setText(status)
+            self.generate_btn.setToolTip("" if self._model_ready else "Install model in the Models tab first")
+        self.generate_btn.setEnabled((self._worker_thread is None) and self._model_ready)
 
     def _on_model_changed(self) -> None:
         self._refresh_model_status()
@@ -302,7 +313,7 @@ class AnimationWorkspaceTab(BaseWorkspaceTab):
         self.duration_readout.setText(f"{sec:.1f} s ({frames} frames @ 30 FPS)")
 
     def _set_busy(self, busy: bool, status_text: str = "") -> None:
-        self.generate_btn.setEnabled(not busy)
+        self.generate_btn.setEnabled((not busy) and getattr(self, "_model_ready", True))
         self.model_combo.setEnabled(not busy)
         self.prompt_edit.setEnabled(not busy)
         self.duration_slider.setEnabled(not busy)

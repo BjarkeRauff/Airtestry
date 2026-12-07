@@ -43,6 +43,7 @@ from airtestry.backends.mocap.exmr import ExMRMocapModel
 from airtestry.core.paths import OUTPUTS_DIR
 from airtestry.core.workspace_base import BaseWorkspaceTab
 from airtestry.core.workspace_registry import WorkspaceRegistry
+from airtestry.ui.model_availability import sync_model_dropdown
 from airtestry.ui.widgets.image_viewport import ImageViewer
 from airtestry.ui.widgets.skeleton_viewport_3d import SkeletonViewport3D
 from airtestry.workspaces.mocap.worker import MocapWorker
@@ -411,11 +412,15 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         return container
 
     def _populate_models(self) -> None:
-        self.model_combo.clear()
-        for model_cls in MocapRegistry.list_models():
-            self.model_combo.addItem(model_cls.display_name, userData=model_cls.model_id)
+        sync_model_dropdown(self.model_combo, MocapRegistry.list_models())
+        self._refresh_model_status()
+
+    def on_activated(self) -> None:
+        if self._worker_thread is None:
+            self._populate_models()
 
     def _connect_signals(self) -> None:
+        self.model_combo.currentIndexChanged.connect(self._refresh_model_status)
         self.load_video_btn.clicked.connect(lambda _c=False: self._on_load_video_clicked())
         self.detect_people_btn.clicked.connect(lambda _c=False: self._on_detect_people_clicked())
         self.track_mode_combo.currentIndexChanged.connect(self._on_track_mode_changed)
@@ -448,19 +453,26 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
     def _refresh_model_status(self) -> None:
         model_id = self._selected_model_id()
         if not model_id:
+            self._model_ready = False
             self.model_status_label.setText("No mocap models registered.")
+            self.reconstruct_btn.setEnabled(False)
             return
         model = MocapRegistry.create(model_id)
+        self._model_ready = model.is_downloaded()
         if isinstance(model, ExMRMocapModel):
             missing = model.missing_components()
             if not missing:
                 self.model_status_label.setText("✓ All 6 ExMR model components installed locally.")
+                self.reconstruct_btn.setToolTip("")
             else:
                 self.model_status_label.setText(
                     f"Missing ({len(missing)}): {', '.join(missing)}. Open Models -> MOCAP to import."
                 )
+                self.reconstruct_btn.setToolTip("Install missing ExMR weights in the Models tab first")
         else:
-            self.model_status_label.setText("✓ Ready" if model.is_downloaded() else "Not installed (see Models tab).")
+            self.model_status_label.setText("✓ Ready" if self._model_ready else "Not installed (see Models tab).")
+            self.reconstruct_btn.setToolTip("" if self._model_ready else "Install model in the Models tab first")
+        self.reconstruct_btn.setEnabled((self._worker_thread is None) and self._model_ready)
 
     def showEvent(self, event) -> None:  # type: ignore[override]
         super().showEvent(event)
@@ -655,7 +667,7 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         )
 
     def _set_busy(self, busy: bool, text: str = "") -> None:
-        self.reconstruct_btn.setEnabled(not busy)
+        self.reconstruct_btn.setEnabled((not busy) and getattr(self, "_model_ready", True))
         self.load_video_btn.setEnabled(not busy)
         self.detect_people_btn.setEnabled(not busy and self._first_frame_rgb is not None)
         self.apply_correction_btn.setEnabled(not busy and self._last_result is not None)

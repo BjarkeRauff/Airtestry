@@ -343,14 +343,23 @@ class UniRigWorkspaceTab(BaseWorkspaceTab):
         self.idle_animate_btn.toggled.connect(self._on_idle_toggled)
 
     def _update_model_status_hint(self) -> None:
-        if self._model.is_downloaded():
+        self._model_ready = self._model.is_downloaded()
+        if self._model_ready:
             self.model_status_label.setText(
                 "✓ UniRig weights ready (models/_rigging/unirig/)"
             )
+            self.rig_btn.setToolTip("")
         else:
             self.model_status_label.setText(
-                "Weights missing — open Models tab → RIGGING → UniRig and click Quick Download."
+                "Not installed — open Models tab → RIGGING → UniRig and click Quick Download."
             )
+            self.rig_btn.setToolTip("Install UniRig weights in the Models tab first")
+        busy = self._worker_thread is not None and self._worker_thread.isRunning()
+        self.rig_btn.setEnabled((not busy) and (self._source_info is not None) and self._model_ready)
+
+    def on_activated(self) -> None:
+        if self._worker_thread is None or not self._worker_thread.isRunning():
+            self._update_model_status_hint()
 
     def on_deactivated(self) -> None:
         if self.idle_animate_btn.isChecked():
@@ -387,7 +396,7 @@ class UniRigWorkspaceTab(BaseWorkspaceTab):
         self._stop_idle_animation()
         self.idle_animate_btn.setEnabled(False)
         self.humanoid_status_lbl.setText("Rig this character to auto-detect humanoid topology")
-        self.rig_btn.setEnabled(True)
+        self.rig_btn.setEnabled(getattr(self, "_model_ready", self._model.is_downloaded()))
         self.export_glb_btn.setEnabled(False)
         self.export_fbx_btn.setEnabled(False)
         self.test_pose_slider.setEnabled(False)
@@ -403,7 +412,11 @@ class UniRigWorkspaceTab(BaseWorkspaceTab):
     # ── Execution ─────────────────────────────────────────────────────
 
     def _set_busy(self, busy: bool) -> None:
-        self.rig_btn.setEnabled((not busy) and (self._source_info is not None))
+        self.rig_btn.setEnabled(
+            (not busy)
+            and (self._source_info is not None)
+            and getattr(self, "_model_ready", self._model.is_downloaded())
+        )
         self.import_btn.setEnabled(not busy)
         self.beam_dropdown.setEnabled(not busy)
         self.export_glb_btn.setEnabled((not busy) and (self._last_result is not None))

@@ -32,6 +32,7 @@ from airtestry.backends.imagediffusion import (
 )
 from airtestry.core.workspace_base import BaseWorkspaceTab
 from airtestry.core.workspace_registry import WorkspaceRegistry
+from airtestry.ui.model_availability import sync_model_dropdown
 from airtestry.ui.widgets.ab_image_viewport import CompareImageViewer
 from airtestry.workspaces.image_gen.worker import ImageGenerationWorker, pil_to_qimage
 
@@ -230,10 +231,12 @@ class ImageEditWorkspaceTab(BaseWorkspaceTab):
         return panel
 
     def _populate_models(self) -> None:
-        self.model_dropdown.clear()
-        for model_cls in ImageDiffusionRegistry.get_models():
-            self.model_dropdown.addItem(model_cls.display_name, userData=model_cls.model_id)
+        sync_model_dropdown(self.model_dropdown, ImageDiffusionRegistry.get_models())
         self._update_model_status_hint()
+
+    def on_activated(self) -> None:
+        if self._worker_thread is None or not self._worker_thread.isRunning():
+            self._populate_models()
 
     def _connect_signals(self) -> None:
         self.model_dropdown.currentIndexChanged.connect(self._update_model_status_hint)
@@ -277,18 +280,29 @@ class ImageEditWorkspaceTab(BaseWorkspaceTab):
     def _update_model_status_hint(self) -> None:
         model_id = self._selected_model_id()
         if not model_id:
+            self._model_ready = False
             self.model_status_label.setText("No image diffusion models registered.")
+            self.generate_button.setEnabled(False)
             return
         model_cls = ImageDiffusionRegistry.get_model(model_id)
         if model_cls is None:
+            self._model_ready = False
             self.model_status_label.setText("")
+            self.generate_button.setEnabled(False)
             return
         probe = model_cls()
         rel_path = f"models/_imagediffusion/{probe.local_subdir or probe.model_id}/"
-        if probe.is_downloaded():
+        self._model_ready = probe.is_downloaded()
+        if self._model_ready:
             self.model_status_label.setText(f"Local weights ready in {rel_path}")
+            self.generate_button.setToolTip("")
         else:
-            self.model_status_label.setText(f"Weights missing — place files in {rel_path}")
+            self.model_status_label.setText(
+                f"Not installed — download in Models tab ({rel_path})"
+            )
+            self.generate_button.setToolTip("Install a model in the Models tab before editing")
+        busy = self._worker_thread is not None and self._worker_thread.isRunning()
+        self.generate_button.setEnabled((not busy) and self._model_ready)
 
     def _refresh_ref_ui(self) -> None:
         selected_row = self.ref_list.currentRow()
@@ -449,7 +463,7 @@ class ImageEditWorkspaceTab(BaseWorkspaceTab):
             top_window.statusBar().showMessage(f"{step_text} — {pct}%")
 
     def _set_busy(self, busy: bool) -> None:
-        self.generate_button.setEnabled(not busy)
+        self.generate_button.setEnabled((not busy) and getattr(self, "_model_ready", True))
         self.model_dropdown.setEnabled(not busy)
         self.add_images_button.setEnabled(not busy and len(self._ref_images) < MAX_REFERENCE_IMAGES)
         self.remove_image_button.setEnabled(not busy and len(self._ref_images) > 0)

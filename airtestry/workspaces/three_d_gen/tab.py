@@ -44,6 +44,7 @@ from airtestry.backends.geometry.chord_pbr import (
 from airtestry.core.paths import OUTPUTS_DIR, PREVIEW_MESHES_DIR
 from airtestry.core.workspace_base import BaseWorkspaceTab
 from airtestry.core.workspace_registry import WorkspaceRegistry
+from airtestry.ui.model_availability import sync_model_dropdown
 from airtestry.ui.widgets.image_viewport import ImageViewer
 from airtestry.ui.widgets.viewport_3d import Viewport3D
 from airtestry.workspaces.image_gen.worker import pil_to_qimage
@@ -687,10 +688,14 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
         return panel
 
     def _populate_models(self) -> None:
-        self.model_dropdown.clear()
-        for model_cls in GeometryRegistry.get_models():
-            self.model_dropdown.addItem(model_cls.display_name, userData=model_cls.model_id)
+        sync_model_dropdown(self.model_dropdown, GeometryRegistry.get_models())
         self._update_model_status_hint()
+        self._refresh_ultratex_availability()
+
+    def on_activated(self) -> None:
+        if self._worker_thread is None or not self._worker_thread.isRunning():
+            self._populate_models()
+            self._on_model_changed()
 
     def _connect_signals(self) -> None:
         self.model_dropdown.currentIndexChanged.connect(self._on_model_changed)
@@ -714,7 +719,7 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
         self.pbr_view_group.idClicked.connect(self._on_pbr_view_selected)
         self.export_pbr_btn.clicked.connect(lambda _checked=False: self._on_export_pbr_maps())
         self.texture_checkbox.toggled.connect(self.texture_size_dropdown.setEnabled)
-        self.texture_checkbox.toggled.connect(self.ultratex_checkbox.setEnabled)
+        self.texture_checkbox.toggled.connect(lambda _checked=False: self._refresh_ultratex_availability())
         self.generate_button.clicked.connect(lambda _checked=False: self._on_generate_clicked())
         self.send_mesh_btn.clicked.connect(lambda _checked=False: self._on_send_mesh_clicked())
         self.viewport_3d.file_dropped.connect(self.load_image_from_path)
@@ -921,17 +926,54 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
             self.pbr_view_buttons["3d"].setChecked(True)
         self.generate_button.setText(model_cls.action_label)
 
+    def _refresh_ultratex_availability(self) -> None:
+        """Disable and grey out the UltraTex sub-model option when its weights aren't installed."""
+        try:
+            from airtestry.backends.geometry.ultratex_baker import ultratex_missing_components
+
+            missing = ultratex_missing_components()
+        except Exception:  # noqa: BLE001
+            missing = ["UltraTex backend unavailable"]
+
+        installed = len(missing) == 0
+        busy = self._worker_thread is not None and self._worker_thread.isRunning()
+        if installed:
+            self.ultratex_checkbox.setText("Enhance Texture with UltraTex (2K PBR)")
+            self.ultratex_checkbox.setToolTip(
+                "Runs UltraTex 2K multi-view diffusion after TRELLIS.2 to bake sharper PBR textures "
+                "(8 GB low-VRAM offloaded)."
+            )
+            self.ultratex_checkbox.setEnabled((not busy) and self.texture_checkbox.isChecked())
+        else:
+            self.ultratex_checkbox.setChecked(False)
+            self.ultratex_checkbox.setEnabled(False)
+            self.ultratex_checkbox.setText("Enhance Texture with UltraTex (2K PBR — Not Installed)")
+            self.ultratex_checkbox.setToolTip(
+                "UltraTex weights are not installed (Models -> Optional 3D Models).\n"
+                "Missing:\n• " + "\n• ".join(missing)
+            )
+
     def _update_model_status_hint(self) -> None:
         model_cls = self._selected_model_cls()
         if model_cls is None:
+            self._model_ready = False
             self.model_status_label.setText("No 3D models registered.")
+            self.generate_button.setEnabled(False)
             return
         probe = model_cls()
         rel_path = f"models/_geometry/{probe.local_subdir or probe.model_id}/"
-        if probe.is_downloaded():
+        self._model_ready = probe.is_downloaded()
+        if self._model_ready:
             self.model_status_label.setText(f"Local weights ready in {rel_path}")
+            self.generate_button.setToolTip("")
         else:
-            self.model_status_label.setText(f"Weights missing — place files in {rel_path}")
+            self.model_status_label.setText(
+                f"Not installed — download in Models tab ({rel_path})"
+            )
+            self.generate_button.setToolTip("Install this model in the Models tab before running")
+        busy = self._worker_thread is not None and self._worker_thread.isRunning()
+        self.generate_button.setEnabled((not busy) and self._model_ready)
+        self._refresh_ultratex_availability()
 
     def _set_source_image(self, image: Image.Image, label: str) -> None:
         self._source_image = image.convert("RGB")
@@ -1025,11 +1067,13 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
             top_window.statusBar().showMessage(f"{step_text} — {pct}%")
 
     def _set_busy(self, busy: bool) -> None:
-        self.generate_button.setEnabled(not busy)
+        self.generate_button.setEnabled((not busy) and getattr(self, "_model_ready", True))
         self.load_image_button.setEnabled(not busy)
         self.model_dropdown.setEnabled(not busy)
         self.trellis_options_widget.setEnabled(not busy)
         self.chord_options_widget.setEnabled(not busy)
+        if not busy:
+            self._refresh_ultratex_availability()
         if busy:
             self.generate_button.setText("Generating 3D...")
         else:

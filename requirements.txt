@@ -36,7 +36,7 @@ av>=14.0.0
 
 # Image Upscaling
 spandrel>=0.4.0
-kandinsky-image-sr>=1.1.0
+kandinsky-image-sr @ https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF/resolve/main/python/kandinsky_image_sr-1.1.1-py3-none-any.whl
 
 # 3D Geometry, Retopo & UV Baking
 trimesh>=4.5.0

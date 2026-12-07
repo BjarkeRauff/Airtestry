@@ -28,7 +28,7 @@ dependencies = [
     "imageio>=2.34.0",
     "av>=14.0.0",
     "spandrel>=0.4.0",
-    "kandinsky-image-sr>=1.1.0",
+    "kandinsky-image-sr @ https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF/resolve/main/python/kandinsky_image_sr-1.1.1-py3-none-any.whl",
     "trimesh>=4.5.0",
     "pyinstantmeshes>=1.0.0",
     "xatlas>=0.0.9",

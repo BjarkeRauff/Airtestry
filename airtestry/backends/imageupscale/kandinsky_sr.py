@@ -95,7 +95,11 @@ class KandinskyImageSRModel(BaseImageUpscaleModel):
             from kandinsky_image_sr import KandinskyImageSRPipeline
         except ImportError as exc:
             raise RuntimeError(
-                "kandinsky-image-sr is not installed in the active environment."
+                "kandinsky-image-sr is an optional non-PyPI package and is not installed.\n\n"
+                "Install it with:\n"
+                "pip install https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF/"
+                "resolve/main/python/kandinsky_image_sr-1.1.1-py3-none-any.whl\n\n"
+                "Or switch to 4x-UltraSharp (Fast), which works out of the box."
             ) from exc
 
         has_cuda = torch.cuda.is_available()

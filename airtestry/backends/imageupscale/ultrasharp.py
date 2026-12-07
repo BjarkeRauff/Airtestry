@@ -45,6 +45,7 @@ class UltraSharpUpscaleModel(BaseImageUpscaleModel):
         self._model: Any = None
         self._device: str = "cpu"
         self._use_fp16: bool = False
+        self._tile_size: int = 512
 
     def is_loaded(self) -> bool:
         return self._model is not None
@@ -97,6 +98,11 @@ class UltraSharpUpscaleModel(BaseImageUpscaleModel):
         has_cuda = torch.cuda.is_available()
         self._device = "cuda" if has_cuda else "cpu"
         self._use_fp16 = has_cuda
+        if has_cuda:
+            vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+            self._tile_size = 768 if vram_gb >= 6.0 else 512
+        else:
+            self._tile_size = 512
 
         descriptor = spandrel.ModelLoader(device=torch.device(self._device)).load_from_file(
             weights_path
@@ -104,6 +110,8 @@ class UltraSharpUpscaleModel(BaseImageUpscaleModel):
         model = descriptor.model.eval()
         if self._use_fp16:
             model = model.half()
+        if has_cuda:
+            model = model.to(memory_format=torch.channels_last)
         self._model = model
         _emit(status_cb, f"{self.display_name} ready")
 
@@ -112,10 +120,12 @@ class UltraSharpUpscaleModel(BaseImageUpscaleModel):
         image: Image.Image,
         stage: str,
         progress_cb: ProgressCallback | None = None,
-        tile_size: int = 512,
+        tile_size: int | None = None,
         tile_pad: int = 32,
     ) -> Image.Image:
         import torch
+
+        tile_size = tile_size or self._tile_size
 
         scale = 4
         arr = np.asarray(image.convert("RGB"), dtype=np.float32) / 255.0
@@ -152,7 +162,16 @@ class UltraSharpUpscaleModel(BaseImageUpscaleModel):
 
                     tile = img_tensor[
                         :, :, pad_start_y:pad_end_y, pad_start_x:pad_end_x
-                    ].to(device=self._device, dtype=dtype)
+                    ]
+                    if self._device == "cuda":
+                        tile = tile.to(
+                            device=self._device,
+                            dtype=dtype,
+                            memory_format=torch.channels_last,
+                            non_blocking=True,
+                        )
+                    else:
+                        tile = tile.to(device=self._device, dtype=dtype)
 
                     sr_tile = self._model(tile).float().clamp(0.0, 1.0).cpu()
 

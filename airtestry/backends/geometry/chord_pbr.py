@@ -307,7 +307,7 @@ def _load_custom_preview_mesh(
 
     loaded = trimesh.load(str(mesh_path))
     if isinstance(loaded, trimesh.Scene):
-        mesh = loaded.dump(concatenate=True)
+        mesh = loaded.to_geometry()
     elif isinstance(loaded, trimesh.Trimesh):
         mesh = loaded
     else:

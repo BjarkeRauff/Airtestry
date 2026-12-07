@@ -104,7 +104,12 @@ class SDXLTurboModel(BaseImageDiffusionModel):
                 **load_kwargs,
             )
 
+        if hasattr(pipe, "enable_vae_slicing"):
+            pipe.enable_vae_slicing()
+
         if has_cuda:
+            if hasattr(pipe, "unet"):
+                pipe.unet.to(memory_format=torch.channels_last)
             vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
             if vram_gb <= 12.0 and hasattr(pipe, "enable_model_cpu_offload"):
                 pipe.enable_model_cpu_offload()
@@ -169,7 +174,7 @@ class SDXLTurboModel(BaseImageDiffusionModel):
             kwargs["num_inference_steps"] = max(4, steps)
             _emit(status_cb, f"Editing Image 1 with {self.display_name}...")
             _emit_progress(progress_cb, 0, 0, "Denoising")
-            with capture_tqdm_progress(_stage_progress):
+            with capture_tqdm_progress(_stage_progress), torch.inference_mode():
                 result = self._i2i_pipe(**kwargs)
         else:
             if request.width is not None:
@@ -178,7 +183,7 @@ class SDXLTurboModel(BaseImageDiffusionModel):
                 kwargs["height"] = request.height
             _emit(status_cb, f"Generating image with {self.display_name}...")
             _emit_progress(progress_cb, 0, 0, "Denoising")
-            with capture_tqdm_progress(_stage_progress):
+            with capture_tqdm_progress(_stage_progress), torch.inference_mode():
                 result = self._t2i_pipe(**kwargs)
 
         images = result.images if hasattr(result, "images") else result

@@ -460,14 +460,17 @@ def _compute_auto_smooth_normals(
     if len(vertices) == 0 or len(faces) == 0:
         return np.zeros_like(vertices, dtype=np.float32)
 
+    safe_v = np.clip(np.nan_to_num(vertices, nan=0.0, posinf=0.0, neginf=0.0), -1e6, 1e6).astype(
+        np.float32, copy=False
+    )
     f = faces.astype(np.int64, copy=False)
-    v0 = vertices[f[:, 0]]
-    v1 = vertices[f[:, 1]]
-    v2 = vertices[f[:, 2]]
+    v0 = safe_v[f[:, 0]]
+    v1 = safe_v[f[:, 1]]
+    v2 = safe_v[f[:, 2]]
     face_cross = np.cross(v1 - v0, v2 - v0).astype(np.float32)
 
     # Weld vertices by quantized 3D position so UV-split corners share smooth normals
-    q = np.round(vertices * 1e4).astype(np.int64)
+    q = np.round(safe_v * 1e4).astype(np.int64)
     q_view = np.ascontiguousarray(q).view(np.dtype((np.void, q.dtype.itemsize * 3))).ravel()
     _, inv = np.unique(q_view, return_inverse=True)
     num_unique = int(inv.max()) + 1 if len(inv) > 0 else 0
@@ -646,14 +649,25 @@ class _GLSceneCanvas(QOpenGLWidget):
         )
 
         verts = np.ascontiguousarray(vertices, dtype=np.float32)
-        # Center using median (robust against depth outliers) and normalize scale
-        center = np.median(verts, axis=0)
-        centered = verts - center
-        radii = np.linalg.norm(centered, axis=1)
+        finite_mask = np.isfinite(verts).all(axis=1)
+        if not bool(finite_mask.all()):
+            verts = np.nan_to_num(verts, nan=0.0, posinf=0.0, neginf=0.0)
+        ref_verts = verts[finite_mask].astype(np.float64) if bool(finite_mask.any()) else verts.astype(np.float64)
+        # Center using median (robust against depth outliers) and normalize scale in float64
+        center = np.median(ref_verts, axis=0)
+        centered = verts.astype(np.float64) - center
+        radii = np.linalg.norm(ref_verts - center, axis=1)
         scale = float(np.percentile(radii, 92)) if len(radii) > 0 else 1.0
-        scale = max(scale, 1e-4)
-        normalized = np.ascontiguousarray(centered / scale * 1.4, dtype=np.float32)
-        self._floor_y = float(normalized[:, 1].min()) if len(normalized) > 0 else -1.1
+        if not np.isfinite(scale) or scale < 1e-4:
+            scale = 1.0
+        normalized = np.ascontiguousarray(
+            np.clip(centered / scale * 1.4, -1e4, 1e4), dtype=np.float32
+        )
+        self._floor_y = (
+            float(normalized[finite_mask, 1].min())
+            if bool(finite_mask.any())
+            else -1.1
+        )
 
         if colors is None:
             cols = np.full((len(verts), 3), 0.78, dtype=np.float32)

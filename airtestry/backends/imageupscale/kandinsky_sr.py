@@ -206,15 +206,24 @@ class KandinskyImageSRModel(BaseImageUpscaleModel):
 
                     self._pipe._tile_predictions = _tracked_tile_predictions
 
+                import torch
+
+                tile_batch_size = 1
+                if torch.cuda.is_available():
+                    vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+                    if vram_gb > 10.0:
+                        tile_batch_size = 2
+
                 try:
-                    output = self._pipe(
-                        current_img,
-                        upscale_factor=factor,
-                        creativity=request.creativity,
-                        tile_batch_size=1,
-                        output_type="pil",
-                        return_dict=True,
-                    )
+                    with torch.inference_mode():
+                        output = self._pipe(
+                            current_img,
+                            upscale_factor=factor,
+                            creativity=request.creativity,
+                            tile_batch_size=tile_batch_size,
+                            output_type="pil",
+                            return_dict=True,
+                        )
                 finally:
                     if orig_tile_predictions is not None:
                         self._pipe._tile_predictions = orig_tile_predictions

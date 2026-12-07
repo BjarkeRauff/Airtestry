@@ -53,3 +53,6 @@ models/**
 !models/_videogen/
 !models/_videogen/README.md
 !models/_videogen/*/.gitignore
+!models/_rigging/
+!models/_rigging/README.md
+!models/_rigging/*/.gitignore

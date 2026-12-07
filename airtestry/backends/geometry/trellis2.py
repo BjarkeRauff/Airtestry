@@ -7,6 +7,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 import numpy as np
@@ -216,11 +217,17 @@ class Trellis2Model(BaseGeometryModel):
                 cmd.append("--rembg")
             if not request.generate_texture:
                 cmd.append("--no-texture")
+            cmd.extend(["--mesh-mode", request.trellis_mesh_mode])
+            cmd.extend(["--cull-grid-res", str(request.trellis_cull_grid_res)])
 
             _emit(status_cb, "Launching TRELLIS.2 worker...")
             _emit_progress(progress_cb, 0, 0, "Starting TRELLIS.2 worker")
 
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            popen_kwargs = (
+                {"creationflags": subprocess.CREATE_NO_WINDOW}
+                if sys.platform == "win32"
+                else {}
+            )
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(PROJECT_ROOT),
@@ -230,7 +237,7 @@ class Trellis2Model(BaseGeometryModel):
                 encoding="utf-8",
                 errors="replace",
                 bufsize=1,
-                creationflags=creationflags,
+                **popen_kwargs,
             )
 
             from airtestry.core.cancellation import cancel_controller

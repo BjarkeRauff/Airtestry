@@ -13,11 +13,9 @@ Runs as an optional Stage-2 texture upgrade right after TRELLIS.2 generates a UV
 from __future__ import annotations
 
 import gc
-import math
 import os
 from pathlib import Path
 import sys
-import tempfile
 
 import cv2
 import numpy as np
@@ -509,7 +507,7 @@ def run_ultratex_retexture(
     if status_cb:
         status_cb("UltraTex: loading TRELLIS.2 mesh & rasterizing 6-view G-buffers...")
     loaded = trimesh.load(str(glb_path))
-    mesh = loaded.dump(concatenate=True) if isinstance(loaded, trimesh.Scene) else loaded
+    mesh = loaded.to_geometry() if isinstance(loaded, trimesh.Scene) else loaded
     verts = np.asarray(mesh.vertices, dtype=np.float32)
     faces = np.asarray(mesh.faces, dtype=np.uint32)
     norms = np.asarray(mesh.vertex_normals, dtype=np.float32)

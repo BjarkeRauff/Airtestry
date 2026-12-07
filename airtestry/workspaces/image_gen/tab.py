@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import random
 
 from PySide6.QtCore import Qt, QThread
 from PySide6.QtGui import QImage, QPixmap
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QSpinBox,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -47,6 +49,8 @@ class ImageGenWorkspaceTab(BaseWorkspaceTab):
         self._worker_thread: QThread | None = None
         self._worker: ImageGenerationWorker | None = None
         self._last_qimage: QImage | None = None
+        self._active_seed: int | None = None
+        self._last_seed: int | None = None
 
         self._build_ui()
         self._populate_models()
@@ -133,6 +137,37 @@ class ImageGenWorkspaceTab(BaseWorkspaceTab):
         self.resolution_dropdown.addItem("576 × 1024 (9:16 Portrait)", userData=(576, 1024))
         layout.addWidget(self.resolution_dropdown)
 
+        # Seed section
+        seed_label = QLabel("SEED", panel)
+        seed_label.setObjectName("sectionLabel")
+        layout.addWidget(seed_label)
+
+        seed_row = QHBoxLayout()
+        seed_row.setContentsMargins(0, 0, 0, 0)
+        seed_row.setSpacing(6)
+
+        self.seed_spinbox = QSpinBox(panel)
+        self.seed_spinbox.setRange(-1, 2_147_483_647)
+        self.seed_spinbox.setValue(-1)
+        self.seed_spinbox.setSpecialValueText("Random")
+        self.seed_spinbox.setToolTip(
+            "Leave on Random (-1) for a fresh seed each run, or enter a fixed seed for reproducible results."
+        )
+        seed_row.addWidget(self.seed_spinbox, stretch=1)
+
+        self.seed_random_button = QPushButton("Random", panel)
+        self.seed_random_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.seed_random_button.setToolTip("Reset seed to Random (-1)")
+        seed_row.addWidget(self.seed_random_button)
+
+        self.seed_reuse_button = QPushButton("Reuse Last", panel)
+        self.seed_reuse_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.seed_reuse_button.setToolTip("Lock the seed used by the most recent generation")
+        self.seed_reuse_button.setEnabled(False)
+        seed_row.addWidget(self.seed_reuse_button)
+
+        layout.addLayout(seed_row)
+
         # Prompt section
         prompt_label = QLabel("PROMPT", panel)
         prompt_label.setObjectName("sectionLabel")
@@ -196,6 +231,8 @@ class ImageGenWorkspaceTab(BaseWorkspaceTab):
 
     def _connect_signals(self) -> None:
         self.model_dropdown.currentIndexChanged.connect(self._update_model_status_hint)
+        self.seed_random_button.clicked.connect(lambda: self.seed_spinbox.setValue(-1))
+        self.seed_reuse_button.clicked.connect(self._on_reuse_last_seed)
         self.generate_button.clicked.connect(self._on_generate_clicked)
         self.image_viewer.image_saved.connect(
             lambda path: self._set_status(f"Saved: {Path(path).name}")
@@ -292,10 +329,17 @@ class ImageGenWorkspaceTab(BaseWorkspaceTab):
         if isinstance(top_window, QMainWindow) and top_window.statusBar() is not None:
             top_window.statusBar().showMessage(f"{step_text} — {pct}%")
 
+    def _on_reuse_last_seed(self) -> None:
+        if self._last_seed is not None:
+            self.seed_spinbox.setValue(self._last_seed)
+
     def _set_busy(self, busy: bool) -> None:
         self.generate_button.setEnabled(not busy)
         self.model_dropdown.setEnabled(not busy)
         self.resolution_dropdown.setEnabled(not busy)
+        self.seed_spinbox.setEnabled(not busy)
+        self.seed_random_button.setEnabled(not busy)
+        self.seed_reuse_button.setEnabled((not busy) and (self._last_seed is not None))
         self.generate_button.setText("Generating..." if busy else "Generate Image")
 
     def unload_model(self) -> None:
@@ -329,7 +373,10 @@ class ImageGenWorkspaceTab(BaseWorkspaceTab):
         model = self._get_or_create_model(model_id)
         res_data = self.resolution_dropdown.currentData()
         width, height = res_data if isinstance(res_data, tuple) else (None, None)
-        request = GenerationRequest(prompt=prompt, width=width, height=height)
+        raw_seed = self.seed_spinbox.value()
+        seed = random.randint(0, 2_147_483_647) if raw_seed < 0 else raw_seed
+        self._active_seed = seed
+        request = GenerationRequest(prompt=prompt, width=width, height=height, seed=seed)
 
         self._set_busy(True)
         self._set_status(f"Preparing {model.display_name}...")
@@ -355,9 +402,14 @@ class ImageGenWorkspaceTab(BaseWorkspaceTab):
 
     def _on_image_ready(self, qimage: QImage) -> None:
         self._last_qimage = qimage
+        self._last_seed = self._active_seed
+        self.seed_reuse_button.setEnabled(self._last_seed is not None)
         self.image_viewer.set_image(QPixmap.fromImage(qimage))
         self._update_model_status_hint()
-        self._set_status("Image generated")
+        if self._last_seed is not None:
+            self._set_status(f"Image generated (seed: {self._last_seed})")
+        else:
+            self._set_status("Image generated")
 
     def _on_generation_error(self, message: str) -> None:
         from airtestry.core.cancellation import CANCELLED_SENTINEL

@@ -272,6 +272,60 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
         )
         t_layout.addWidget(self.ultratex_checkbox)
 
+        mesh_mode_label = QLabel("MESH EXTRACTION", self.trellis_options_widget)
+        mesh_mode_label.setObjectName("sectionLabel")
+        t_layout.addWidget(mesh_mode_label)
+
+        self.trellis_mesh_mode_dropdown = QComboBox(self.trellis_options_widget)
+        self.trellis_mesh_mode_dropdown.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.trellis_mesh_mode_dropdown.addItem(
+            "Watertight (Dual Contouring)", userData="watertight"
+        )
+        self.trellis_mesh_mode_dropdown.addItem(
+            "Single-Wall Exterior (No Remesh)", userData="single_wall"
+        )
+        self.trellis_mesh_mode_dropdown.addItem(
+            "Watertight + Interior/Pinhole Cull", userData="watertight_cull"
+        )
+        self.trellis_mesh_mode_dropdown.setToolTip(
+            "Watertight: hole-free Dual Contouring (strips disconnected inner shells).\n"
+            "Single-Wall Exterior: direct FDG surface with hole-fill (no double walls).\n"
+            "Watertight + Interior/Pinhole Cull: adds 3D exterior flood-fill to strip fused inner walls."
+        )
+        t_layout.addWidget(self.trellis_mesh_mode_dropdown)
+
+        self.trellis_cull_res_widget = QWidget(self.trellis_options_widget)
+        self.trellis_cull_res_widget.setStyleSheet("background: transparent;")
+        cull_res_layout = QVBoxLayout(self.trellis_cull_res_widget)
+        cull_res_layout.setContentsMargins(0, 0, 0, 0)
+        cull_res_layout.setSpacing(6)
+
+        cull_res_label = QLabel("CULL GRID RESOLUTION", self.trellis_cull_res_widget)
+        cull_res_label.setObjectName("sectionLabel")
+        cull_res_layout.addWidget(cull_res_label)
+
+        self.trellis_cull_res_dropdown = QComboBox(self.trellis_cull_res_widget)
+        self.trellis_cull_res_dropdown.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.trellis_cull_res_dropdown.addItem("128³ (Fast)", userData=128)
+        self.trellis_cull_res_dropdown.addItem("160³ (Balanced)", userData=160)
+        self.trellis_cull_res_dropdown.addItem("224³ (Fine — preserves crevices)", userData=224)
+        self.trellis_cull_res_dropdown.addItem("256³ (Ultra Fine)", userData=256)
+        self.trellis_cull_res_dropdown.setCurrentIndex(1)  # 160^3 default
+        self.trellis_cull_res_dropdown.setToolTip(
+            "Voxel grid resolution for the exterior flood-fill interior cull. "
+            "Higher values (224³ / 256³) preserve narrow exterior crevices better but take longer."
+        )
+        cull_res_layout.addWidget(self.trellis_cull_res_dropdown)
+
+        self.trellis_cull_res_widget.hide()
+        t_layout.addWidget(self.trellis_cull_res_widget)
+
+        self.trellis_mesh_mode_dropdown.currentIndexChanged.connect(
+            lambda _idx: self.trellis_cull_res_widget.setVisible(
+                self.trellis_mesh_mode_dropdown.currentData() == "watertight_cull"
+            )
+        )
+
         tex_size_label = QLabel("TEXTURE RESOLUTION", self.trellis_options_widget)
         tex_size_label.setObjectName("sectionLabel")
         t_layout.addWidget(tex_size_label)
@@ -1019,6 +1073,8 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
             texture_size=texture_size,
             decimation_target=decimation_target,
             use_ultratex=self.texture_checkbox.isChecked() and self.ultratex_checkbox.isChecked(),
+            trellis_mesh_mode=str(self.trellis_mesh_mode_dropdown.currentData() or "watertight"),
+            trellis_cull_grid_res=int(self.trellis_cull_res_dropdown.currentData() or 160),
             pbr_preview_shape=self._pbr_preview_shape,
             pbr_resolution=pbr_resolution,
         )

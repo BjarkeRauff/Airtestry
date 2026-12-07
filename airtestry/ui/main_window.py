@@ -7,17 +7,21 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QPushButton,
     QStatusBar,
     QTabWidget,
+    QVBoxLayout,
     QWidget,
 )
 
+from airtestry import __version__
 from airtestry.core.cancellation import cancel_controller
 from airtestry.core.settings import (
     cleanup_temp_files,
@@ -44,6 +48,8 @@ class MainWindow(QMainWindow):
         self._default_workspace_order: list[str] = []
         self._workspace_order: list[str] = []
         self._hidden_workspaces: set[str] = set()
+        self._win_icon_applied: bool = False
+        self._win_hicons: list[int] = []
 
         self._workspace_tabs = QTabWidget(self)
         self._workspace_tabs.setObjectName("workspaceTabs")
@@ -99,18 +105,119 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(8, 0, 14, 0)
         layout.setSpacing(6)
 
-        self._settings_btn = QPushButton("⚙ Settings", corner)
-        self._settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._settings_btn.setToolTip("Reorder or hide workspace tabs")
-        self._settings_btn.setStyleSheet(
+        corner_btn_style = (
             "QPushButton { background-color: #1A1F2B; color: #CBD5E1; border: 1px solid #2D3548; "
             "border-radius: 6px; padding: 4px 11px; font-size: 12px; font-weight: 500; }"
             "QPushButton:hover { background-color: #252D3F; color: #F8FAFC; border-color: #475569; }"
         )
+
+        self._about_btn = QPushButton("About", corner)
+        self._about_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._about_btn.setToolTip(f"About Airtestry v{__version__}")
+        self._about_btn.setStyleSheet(corner_btn_style)
+        self._about_btn.clicked.connect(lambda _c=False: self._on_about_clicked())
+        layout.addWidget(self._about_btn)
+
+        self._settings_btn = QPushButton("⚙ Settings", corner)
+        self._settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._settings_btn.setToolTip("Workspace tabs & temp file settings")
+        self._settings_btn.setStyleSheet(corner_btn_style)
         self._settings_btn.clicked.connect(lambda _c=False: self._on_settings_clicked())
         layout.addWidget(self._settings_btn)
 
         self._workspace_tabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
+
+    def _on_about_clicked(self) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"About Airtestry v{__version__}")
+        dlg.setFixedWidth(400)
+        dlg.setStyleSheet(
+            "QDialog { background-color: #0F131C; color: #E2E8F0; }"
+            "QLabel { color: #E2E8F0; background: transparent; }"
+            "QPushButton { background-color: #1E293B; color: #F8FAFC; border: 1px solid #334155; "
+            "border-radius: 6px; padding: 6px 18px; font-size: 12px; font-weight: 500; }"
+            "QPushButton:hover { background-color: #334155; border-color: #475569; }"
+        )
+
+        root = QVBoxLayout(dlg)
+        root.setContentsMargins(24, 22, 24, 20)
+        root.setSpacing(12)
+
+        # Header with logo + title + version
+        header = QHBoxLayout()
+        header.setSpacing(14)
+
+        logo_path = Path(__file__).resolve().parents[1] / "theme" / "logo.png"
+        if logo_path.is_file():
+            logo_lbl = QLabel(dlg)
+            logo_pm = QPixmap(str(logo_path)).scaled(
+                52,
+                52,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            logo_lbl.setPixmap(logo_pm)
+            logo_lbl.setFixedSize(52, 52)
+            header.addWidget(logo_lbl)
+
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
+
+        name_lbl = QLabel("Airtestry", dlg)
+        name_lbl.setStyleSheet("font-size: 20px; font-weight: 700; color: #F8FAFC;")
+        title_col.addWidget(name_lbl)
+
+        ver_lbl = QLabel(f"Version {__version__}", dlg)
+        ver_lbl.setStyleSheet("font-size: 12px; font-weight: 600; color: #38BDF8;")
+        title_col.addWidget(ver_lbl)
+
+        sub_lbl = QLabel("Modular AI Workflow Studio for 3D Art", dlg)
+        sub_lbl.setStyleSheet("font-size: 12px; color: #94A3B8;")
+        title_col.addWidget(sub_lbl)
+
+        header.addLayout(title_col, stretch=1)
+        root.addLayout(header)
+
+        sep = QFrame(dlg)
+        sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setStyleSheet("background-color: #1E2636; max-height: 1px;")
+        root.addWidget(sep)
+
+        credits_lbl = QLabel(
+            "<b>Credits</b><br>"
+            "Created by <b>Bjarke Rauff</b><br>"
+            "<a href='https://github.com/BjarkeRauff/Airtestry' "
+            "style='color: #38BDF8; text-decoration: none;'>"
+            "github.com/BjarkeRauff/Airtestry</a>",
+            dlg,
+        )
+        credits_lbl.setOpenExternalLinks(True)
+        credits_lbl.setTextFormat(Qt.TextFormat.RichText)
+        credits_lbl.setStyleSheet("font-size: 13px; line-height: 1.5; color: #CBD5E1;")
+        root.addWidget(credits_lbl)
+
+        py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+        env_text = f"Python {py_ver}"
+        try:
+            import torch
+
+            env_text += f"  •  PyTorch {torch.__version__}"
+        except Exception:  # noqa: BLE001
+            pass
+
+        env_lbl = QLabel(env_text, dlg)
+        env_lbl.setStyleSheet("font-size: 11px; color: #64748B;")
+        root.addWidget(env_lbl)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        close_btn = QPushButton("Close", dlg)
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.clicked.connect(dlg.accept)
+        btn_row.addWidget(close_btn)
+        root.addLayout(btn_row)
+
+        dlg.exec()
 
     def _setup_status_bar(self) -> None:
         status_bar = QStatusBar(self)
@@ -204,6 +311,15 @@ class MainWindow(QMainWindow):
                     return pmc.WorkingSetSize / (1024.0 ** 3)
             except Exception:  # noqa: BLE001
                 return None
+        if sys.platform.startswith("linux"):
+            try:
+                with open("/proc/self/status", encoding="utf-8") as fh:
+                    for line in fh:
+                        if line.startswith("VmRSS:"):
+                            kb = float(line.split()[1])
+                            return kb / (1024.0 ** 2)
+            except Exception:  # noqa: BLE001
+                pass
         try:
             import resource
 
@@ -406,7 +522,93 @@ class MainWindow(QMainWindow):
             self._active_tab = None
             self._status_workspace_label.setText("")
 
+    def _apply_windows_native_icon(self) -> None:
+        """Apply native Win32 class & window icons immediately for Taskbar and Task Manager."""
+        if sys.platform != "win32":
+            return
+        ico_path = Path(__file__).resolve().parents[1] / "theme" / "airtestry.ico"
+        if not ico_path.is_file():
+            return
+        try:
+            hwnd = int(self.winId())
+            if not hwnd:
+                return
+            user32 = ctypes.windll.user32
+            user32.LoadImageW.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_wchar_p,
+                ctypes.c_uint,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_uint,
+            ]
+            user32.LoadImageW.restype = ctypes.c_void_p
+            user32.SendMessageW.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_uint,
+                ctypes.c_size_t,
+                ctypes.c_void_p,
+            ]
+            user32.SendMessageW.restype = ctypes.c_size_t
+            set_class_long = getattr(user32, "SetClassLongPtrW", user32.SetClassLongW)
+            set_class_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+            set_class_long.restype = ctypes.c_void_p
+
+            IMAGE_ICON = 1
+            LR_LOADFROMFILE = 0x00000010
+            LR_DEFAULTSIZE = 0x00000040
+            WM_SETICON = 0x0080
+            ICON_SMALL = 0
+            ICON_BIG = 1
+            GCLP_HICON = -14
+            GCLP_HICONSM = -34
+            SM_CXICON = 11
+            SM_CYICON = 12
+            SM_CXSMICON = 49
+            SM_CYSMICON = 50
+
+            if not self._win_hicons:
+                big_w = user32.GetSystemMetrics(SM_CXICON) or 32
+                big_h = user32.GetSystemMetrics(SM_CYICON) or 32
+                sm_w = user32.GetSystemMetrics(SM_CXSMICON) or 16
+                sm_h = user32.GetSystemMetrics(SM_CYSMICON) or 16
+
+                hicon_big = user32.LoadImageW(
+                    None, str(ico_path), IMAGE_ICON, big_w, big_h, LR_LOADFROMFILE | LR_DEFAULTSIZE
+                )
+                hicon_small = user32.LoadImageW(
+                    None, str(ico_path), IMAGE_ICON, sm_w, sm_h, LR_LOADFROMFILE
+                )
+                if hicon_big:
+                    self._win_hicons.append(int(hicon_big))
+                if hicon_small:
+                    self._win_hicons.append(int(hicon_small))
+
+            if len(self._win_hicons) >= 1:
+                set_class_long(hwnd, GCLP_HICON, self._win_hicons[0])
+                user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, self._win_hicons[0])
+            if len(self._win_hicons) >= 2:
+                set_class_long(hwnd, GCLP_HICONSM, self._win_hicons[1])
+                user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, self._win_hicons[1])
+            self._win_icon_applied = True
+        except Exception:  # noqa: BLE001
+            pass
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._apply_windows_native_icon()
+        QTimer.singleShot(0, self._apply_windows_native_icon)
+
     def closeEvent(self, event) -> None:
+        if sys.platform == "win32" and self._win_hicons:
+            try:
+                user32 = ctypes.windll.user32
+                user32.DestroyIcon.argtypes = [ctypes.c_void_p]
+                for hicon in self._win_hicons:
+                    user32.DestroyIcon(hicon)
+            except Exception:  # noqa: BLE001
+                pass
+            self._win_hicons.clear()
         if get_auto_clean_temp():
             cleanup_temp_files()
         super().closeEvent(event)

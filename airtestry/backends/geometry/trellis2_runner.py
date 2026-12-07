@@ -110,26 +110,35 @@ def _ground_and_freeze_mesh(mesh_or_scene):
         if not baked_geoms:
             return mesh_or_scene
         all_v = np.concatenate([g.vertices for _, g in baked_geoms], axis=0)
-        vmin = all_v.min(axis=0)
-        vmax = all_v.max(axis=0)
+        finite_v = all_v[np.isfinite(all_v).all(axis=1)]
+        if len(finite_v) == 0:
+            return mesh_or_scene
+        vmin = finite_v.min(axis=0)
+        vmax = finite_v.max(axis=0)
         offset = np.array(
             [0.5 * (vmin[0] + vmax[0]), vmin[1], 0.5 * (vmin[2] + vmax[2])],
             dtype=np.float64,
         )
         new_scene = trimesh.Scene()
         for name, g in baked_geoms:
-            g.vertices = (g.vertices - offset).astype(np.float32)
+            v_clean = np.nan_to_num(g.vertices, nan=0.0, posinf=0.0, neginf=0.0)
+            g.vertices = (v_clean - offset).astype(np.float32)
             new_scene.add_geometry(g, node_name=name, geom_name=name, transform=np.eye(4))
         return new_scene
 
     if isinstance(mesh_or_scene, trimesh.Trimesh) and len(mesh_or_scene.vertices) > 0:
-        vmin = mesh_or_scene.vertices.min(axis=0)
-        vmax = mesh_or_scene.vertices.max(axis=0)
+        v_raw = np.asarray(mesh_or_scene.vertices, dtype=np.float64)
+        finite_v = v_raw[np.isfinite(v_raw).all(axis=1)]
+        if len(finite_v) == 0:
+            return mesh_or_scene
+        vmin = finite_v.min(axis=0)
+        vmax = finite_v.max(axis=0)
         offset = np.array(
             [0.5 * (vmin[0] + vmax[0]), vmin[1], 0.5 * (vmin[2] + vmax[2])],
             dtype=np.float64,
         )
-        mesh_or_scene.vertices = (mesh_or_scene.vertices - offset).astype(np.float32)
+        v_clean = np.nan_to_num(v_raw, nan=0.0, posinf=0.0, neginf=0.0)
+        mesh_or_scene.vertices = (v_clean - offset).astype(np.float32)
     return mesh_or_scene
 
 
@@ -145,6 +154,18 @@ def main() -> int:
     )
     parser.add_argument("--rembg", action="store_true", help="Automatically remove background")
     parser.add_argument("--no-texture", action="store_true", help="Skip PBR texture baking (geometry only)")
+    parser.add_argument(
+        "--mesh-mode",
+        default="watertight",
+        choices=["watertight", "single_wall", "watertight_cull"],
+        help="Mesh extraction mode: watertight (DC), single_wall (no remesh), or watertight_cull (DC + flood-fill)",
+    )
+    parser.add_argument(
+        "--cull-grid-res",
+        type=int,
+        default=160,
+        help="Voxel grid resolution for watertight_cull exterior flood-fill (e.g. 128, 160, 224, 256)",
+    )
     parser.add_argument("--texture-size", type=int, default=1024)
     parser.add_argument("--decimation-target", type=int, default=200_000)
     parser.add_argument("--seed", type=int, default=42)
@@ -252,6 +273,33 @@ def main() -> int:
         if hasattr(mesh, "simplify"):
             mesh.simplify(16777216)
 
+        def _safe_fill_raw_mesh(m, max_hole_perimeter: float = 0.5) -> None:
+            """Close raw Flexible Dual Grid pinholes safely before Dual Contouring."""
+            if not hasattr(m, "fill_holes"):
+                return
+            try:
+                v_bak = m.vertices.clone()
+                f_bak = m.faces.clone()
+                m.fill_holes(max_hole_perimeter=max_hole_perimeter)
+                v_new = m.vertices
+                valid_v = torch.isfinite(v_new).all(dim=-1) & (
+                    v_new.abs().max(dim=-1).values < 5.0
+                )
+                if not bool(valid_v.all()):
+                    valid_f = valid_v[m.faces.long()].all(dim=-1)
+                    if int(valid_f.sum()) > 0:
+                        m.faces = m.faces[valid_f]
+                        m.vertices = torch.where(
+                            valid_v.unsqueeze(-1), v_new, torch.zeros_like(v_new)
+                        )
+                    else:
+                        m.vertices, m.faces = v_bak, f_bak
+            except Exception:  # noqa: BLE001
+                pass
+
+        # Seal raw FDG pinholes first so Dual Contouring separates outer & inner shells
+        _safe_fill_raw_mesh(mesh, max_hole_perimeter=0.5)
+
         if args.no_texture:
             emit_status(f"Decimating ({args.decimation_target:,} tris) & exporting GLB...")
             emit_progress(0, 0, "Exporting geometry GLB")
@@ -268,19 +316,187 @@ def main() -> int:
         else:
             emit_status(f"Baking PBR textures ({args.texture_size}px) & exporting GLB...")
             emit_progress(0, 0, f"Baking {args.texture_size}px PBR textures")
-            glb = o_voxel.postprocess.to_glb(
-                vertices=mesh.vertices,
-                faces=mesh.faces,
-                attr_volume=mesh.attrs,
-                coords=mesh.coords,
-                attr_layout=mesh.layout,
-                voxel_size=mesh.voxel_size,
-                aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
-                decimation_target=args.decimation_target,
-                texture_size=args.texture_size,
-                remesh=False,
-                verbose=False,
-            )
+
+            # Hook remesh_narrow_band_dc to strip completely disconnected negative-volume
+            # interior cavity shells on GPU before simplification. Only whole closed
+            # negative-volume shells are removed, so the exterior surface stays 100%
+            # watertight with zero holes.
+            import cumesh
+
+            _orig_dc = cumesh.remeshing.remesh_narrow_band_dc
+            _orig_unify = cumesh.CuMesh.unify_face_orientations
+
+            def _dc_strip_neg_shells(*dc_args, **dc_kwargs):
+                rv, rf = _orig_dc(*dc_args, **dc_kwargs)
+                try:
+                    cm = cumesh.CuMesh()
+                    cm.init(rv, rf)
+                    cm.get_connected_components()
+                    num_comps, comp_ids = cm.read_connected_components()
+                    if num_comps > 1:
+                        v0 = rv[rf[:, 0]]
+                        v1 = rv[rf[:, 1]]
+                        v2 = rv[rf[:, 2]]
+                        tri_vol = (v0 * torch.linalg.cross(v1, v2, dim=-1)).sum(dim=-1) / 6.0
+                        comp_vols = torch.zeros(
+                            num_comps, device=rv.device, dtype=torch.float64
+                        )
+                        comp_vols.scatter_add_(0, comp_ids.long(), tri_vol.double())
+                        keep_comp = comp_vols > 0.0
+                        if bool(keep_comp.any()) and not bool(keep_comp.all()):
+                            keep_faces = keep_comp[comp_ids.long()]
+                            rf_ext = rf[keep_faces]
+                            used_v, inv = torch.unique(rf_ext.reshape(-1), return_inverse=True)
+                            rv = rv[used_v].contiguous()
+                            rf = inv.reshape(-1, 3).to(torch.int32).contiguous()
+                except Exception:  # noqa: BLE001
+                    pass
+                return rv, rf
+
+            def _unify_and_cull_interior(cm_self, *u_args, **u_kwargs):
+                res = _orig_unify(cm_self, *u_args, **u_kwargs)
+                try:
+                    from scipy.ndimage import binary_fill_holes
+
+                    rv, rf = cm_self.read()
+                    if len(rf) == 0:
+                        return res
+                    grid_res = max(64, min(320, int(args.cull_grid_res)))
+                    bmin = rv.min(dim=0).values - 0.04
+                    bmax = rv.max(dim=0).values + 0.04
+                    extent = (bmax - bmin).max().clamp(min=1e-3)
+                    step = (extent / (grid_res - 2)).item()
+                    origin = 0.5 * (bmin + bmax) - 0.5 * extent
+
+                    bvh_dc = cumesh.cuBVH(rv, rf)
+                    lin = torch.linspace(
+                        0.0, float(extent.item()), grid_res, device=rv.device
+                    )
+                    gx, gy, gz = torch.meshgrid(lin, lin, lin, indexing="ij")
+                    pts = torch.stack([gx, gy, gz], dim=-1).reshape(-1, 3) + origin
+                    dists = torch.empty(pts.shape[0], device=rv.device, dtype=torch.float32)
+                    chunk = 1_500_000
+                    for i in range(0, pts.shape[0], chunk):
+                        dists[i : i + chunk] = bvh_dc.unsigned_distance(pts[i : i + chunk])[0]
+                    del pts, bvh_dc
+                    occ = (
+                        (dists <= (step * 1.25))
+                        .reshape(grid_res, grid_res, grid_res)
+                        .cpu()
+                        .numpy()
+                    )
+                    del dists
+                    solid = binary_fill_holes(occ)
+                    exterior_air = torch.from_numpy(~solid).to(rv.device)
+
+                    v0 = rv[rf[:, 0]]
+                    v1 = rv[rf[:, 1]]
+                    v2 = rv[rf[:, 2]]
+                    centroids = (v0 + v1 + v2) / 3.0
+                    fn = torch.linalg.cross(v1 - v0, v2 - v0, dim=-1)
+                    fn = fn / fn.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+
+                    keep_faces = torch.zeros(len(rf), dtype=torch.bool, device=rv.device)
+                    for mult in (1.5, 2.5):
+                        probe = centroids + fn * (step * mult)
+                        idx = ((probe - origin) / extent * (grid_res - 1)).round().long()
+                        idx = idx.clamp(0, grid_res - 1)
+                        keep_faces |= exterior_air[idx[:, 0], idx[:, 1], idx[:, 2]]
+
+                    if 0 < int(keep_faces.sum()) < len(rf):
+                        rf_ext = rf[keep_faces]
+                        used_v, inv = torch.unique(rf_ext.reshape(-1), return_inverse=True)
+                        rv_clean = rv[used_v].contiguous()
+                        rf_clean = inv.reshape(-1, 3).to(torch.int32).contiguous()
+                        cm_self.init(rv_clean, rf_clean)
+                        # Seal any small seam rings left where the interior wall met a pinhole
+                        cm_self.get_edges()
+                        cm_self.get_boundary_info()
+                        if cm_self.num_boundaries > 0:
+                            cm_self.get_vertex_edge_adjacency()
+                            cm_self.get_vertex_boundary_adjacency()
+                            cm_self.get_manifold_boundary_adjacency()
+                            cm_self.read_manifold_boundary_adjacency()
+                            cm_self.get_boundary_connected_components()
+                            cm_self.get_boundary_loops()
+                            if cm_self.num_boundary_loops > 0:
+                                v_bak, f_bak = cm_self.read()
+                                cm_self.fill_holes(max_hole_perimeter=0.25)
+                                v_f, f_f = cm_self.read()
+                                valid_v = torch.isfinite(v_f).all(dim=-1) & (
+                                    v_f.abs().max(dim=-1).values < 5.0
+                                )
+                                if not bool(valid_v.all()):
+                                    cm_self.init(v_bak, f_bak)
+                except Exception:  # noqa: BLE001
+                    pass
+                return res
+
+            def _unify_with_hole_fill(cm_self, *u_args, **u_kwargs):
+                try:
+                    for _ in range(2):
+                        cm_self.get_edges()
+                        cm_self.get_boundary_info()
+                        if cm_self.num_boundaries == 0:
+                            break
+                        cm_self.get_vertex_edge_adjacency()
+                        cm_self.get_vertex_boundary_adjacency()
+                        cm_self.get_manifold_boundary_adjacency()
+                        cm_self.read_manifold_boundary_adjacency()
+                        cm_self.get_boundary_connected_components()
+                        cm_self.get_boundary_loops()
+                        if cm_self.num_boundary_loops == 0:
+                            break
+                        v_bak, f_bak = cm_self.read()
+                        cm_self.fill_holes(max_hole_perimeter=0.35)
+                        v_new, f_new = cm_self.read()
+                        valid_v = torch.isfinite(v_new).all(dim=-1) & (
+                            v_new.abs().max(dim=-1).values < 5.0
+                        )
+                        if not bool(valid_v.all()):
+                            valid_f = valid_v[f_new.long()].all(dim=-1)
+                            if int(valid_f.sum()) > 0:
+                                v_clean = torch.where(
+                                    valid_v.unsqueeze(-1), v_new, torch.zeros_like(v_new)
+                                )
+                                cm_self.init(v_clean, f_new[valid_f])
+                            else:
+                                cm_self.init(v_bak, f_bak)
+                                break
+                except Exception:  # noqa: BLE001
+                    pass
+                return _orig_unify(cm_self, *u_args, **u_kwargs)
+
+            use_remesh = args.mesh_mode != "single_wall"
+            if use_remesh:
+                cumesh.remeshing.remesh_narrow_band_dc = _dc_strip_neg_shells
+                if args.mesh_mode == "watertight_cull":
+                    cumesh.CuMesh.unify_face_orientations = _unify_and_cull_interior
+            else:
+                cumesh.CuMesh.unify_face_orientations = _unify_with_hole_fill
+
+            try:
+                glb_kwargs = dict(
+                    vertices=mesh.vertices,
+                    faces=mesh.faces,
+                    attr_volume=mesh.attrs,
+                    coords=mesh.coords,
+                    attr_layout=mesh.layout,
+                    voxel_size=mesh.voxel_size,
+                    aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
+                    decimation_target=args.decimation_target,
+                    texture_size=args.texture_size,
+                    remesh=use_remesh,
+                    verbose=False,
+                )
+                if use_remesh:
+                    glb_kwargs["remesh_band"] = 1
+                    glb_kwargs["remesh_project"] = 0
+                glb = o_voxel.postprocess.to_glb(**glb_kwargs)
+            finally:
+                cumesh.remeshing.remesh_narrow_band_dc = _orig_dc
+                cumesh.CuMesh.unify_face_orientations = _orig_unify
+
             glb = _ground_and_freeze_mesh(glb)
             glb.export(str(output_glb))
 

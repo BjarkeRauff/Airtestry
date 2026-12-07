@@ -576,15 +576,18 @@ class ExMRMocapModel(BaseMocapModel):
             import pycolmap
             from exmr.preprocessing import visual_odometry as _vo_mod
 
-            def _win_reset_random_state() -> None:
+            def _platform_reset_random_state() -> None:
                 pycolmap.set_random_seed(0)
                 try:
-                    ctypes.cdll.msvcrt.srand(1)
+                    if sys.platform == "win32":
+                        ctypes.cdll.msvcrt.srand(1)
+                    else:
+                        ctypes.CDLL("libc.so.6").srand(1)
                 except Exception:  # noqa: BLE001
                     pass
                 cv2.setRNGSeed(0)
 
-            _vo_mod._reset_random_state = _win_reset_random_state
+            _vo_mod._reset_random_state = _platform_reset_random_state
 
             def _safe_match(features0, features1):
                 (kp0, des0), (kp1, des1) = features0, features1

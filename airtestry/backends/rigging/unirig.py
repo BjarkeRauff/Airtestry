@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
 import gc
 from pathlib import Path
 import sys
@@ -13,7 +12,6 @@ import numpy as np
 from PIL import Image
 
 from airtestry.backends.retopo.retopo_engine import SourceMeshInfo, load_source_mesh_info
-from airtestry.backends.rigging.glb_rig_exporter import export_skinned_glb
 from airtestry.backends.rigging.unirig_compat import install_unirig_compat_shims
 from airtestry.core.paths import PROJECT_ROOT, RIGGING_MODELS_DIR
 

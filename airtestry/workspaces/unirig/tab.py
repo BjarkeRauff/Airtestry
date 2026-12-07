@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-import shutil
 
 from PySide6.QtCore import Qt, QThread, QTimer
 from PySide6.QtWidgets import (

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -686,6 +685,44 @@ def retopologize_mesh(
         except Exception:  # noqa: BLE001
             pass
 
+    # Cap pre-Instant-Meshes input mesh to <= 120K tris and remove degenerate faces so
+    # Instant Meshes stays fast and avoids its known C++ solver stalls on huge/degenerate meshes.
+    if request.method in ("instant_quad_dominant", "instant_pure_quad"):
+        try:
+            v_pre = np.ascontiguousarray(clean_mesh.vertices, dtype=np.float32)
+            f_pre = np.ascontiguousarray(clean_mesh.faces, dtype=np.int32)
+            # Drop any zero-area / degenerate triangles
+            v0 = v_pre[f_pre[:, 0]]
+            v1 = v_pre[f_pre[:, 1]]
+            v2 = v_pre[f_pre[:, 2]]
+            areas = np.linalg.norm(np.cross(v1 - v0, v2 - v0), axis=1)
+            valid = np.isfinite(areas) & (areas > 1e-12)
+            if not bool(valid.all()) and int(valid.sum()) > 0:
+                f_pre = f_pre[valid]
+                clean_mesh = trimesh.Trimesh(vertices=v_pre, faces=f_pre, process=False)
+
+            max_im_input = 150_000
+            if len(clean_mesh.faces) > max_im_input:
+                import fast_simplification
+
+                _emit(
+                    status_cb,
+                    f"Optimizing input mesh ({len(clean_mesh.faces):,} → {max_im_input:,} tris)...",
+                )
+                v_dec, f_dec = fast_simplification.simplify(
+                    np.ascontiguousarray(clean_mesh.vertices, dtype=np.float32),
+                    np.ascontiguousarray(clean_mesh.faces, dtype=np.int32),
+                    target_count=max_im_input,
+                )
+                if len(f_dec) > 0:
+                    clean_mesh = trimesh.Trimesh(
+                        vertices=np.asarray(v_dec, dtype=np.float32),
+                        faces=np.asarray(f_dec, dtype=np.int32),
+                        process=False,
+                    )
+        except Exception:  # noqa: BLE001
+            pass
+
     clean_verts = np.ascontiguousarray(clean_mesh.vertices, dtype=np.float32)
     clean_faces = np.ascontiguousarray(clean_mesh.faces, dtype=np.int32)
 
@@ -695,8 +732,13 @@ def retopologize_mesh(
     raw_quad_edges: np.ndarray | None = None
 
     if request.method in ("instant_quad_dominant", "instant_pure_quad"):
+        import json
+        import subprocess
+        import sys
         import tempfile
-        import pyinstantmeshes
+        import time
+
+        from airtestry.core.cancellation import cancel_controller
 
         pure_quad = request.method == "instant_pure_quad"
         label = "Instant Meshes (Pure Quads)" if pure_quad else "Instant Meshes (Quad-Dominant)"
@@ -706,25 +748,104 @@ def retopologize_mesh(
         # Instant Meshes subdivides by 4x in Step 9 when pure_quad=True
         im_target = max(100, target_f // 4) if pure_quad else target_f
 
-        # Use remesh_file so we can read the native 4-vertex pure quads directly from the output OBJ!
-        # (pyinstantmeshes.remesh() triangulates quads when reloading into NumPy.)
+        def _run_im_subprocess(
+            in_path: Path,
+            out_path: Path,
+            *,
+            extrinsic: bool,
+            deterministic: bool,
+            timeout_s: float = 120.0,
+        ) -> bool:
+            cfg = {
+                "in_obj": str(in_path),
+                "out_obj": str(out_path),
+                "target_face_count": int(im_target),
+                "rosy": 4,
+                "posy": 4,
+                "crease_angle": float(request.crease_angle) if request.crease_angle > 0 else -1.0,
+                "extrinsic": bool(extrinsic),
+                "align_to_boundaries": bool(request.align_to_boundaries),
+                "smooth_iterations": max(0, int(request.smooth_iterations)),
+                "pure_quad": bool(pure_quad),
+                "deterministic": bool(deterministic),
+            }
+            runner_code = (
+                "import json, sys, pyinstantmeshes; "
+                "c = json.loads(sys.argv[1]); "
+                "pyinstantmeshes.remesh_file("
+                "c['in_obj'], c['out_obj'], "
+                "target_face_count=c['target_face_count'], "
+                "rosy=c['rosy'], posy=c['posy'], "
+                "crease_angle=c['crease_angle'], "
+                "extrinsic=c['extrinsic'], "
+                "align_to_boundaries=c['align_to_boundaries'], "
+                "smooth_iterations=c['smooth_iterations'], "
+                "pure_quad=c['pure_quad'], "
+                "deterministic=c['deterministic'])"
+            )
+            err_path = out_path.with_suffix(".err.txt")
+            popen_kwargs = (
+                {"creationflags": subprocess.CREATE_NO_WINDOW}
+                if sys.platform == "win32"
+                else {}
+            )
+            with open(err_path, "wb") as err_f:
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", runner_code, json.dumps(cfg)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=err_f,
+                    **popen_kwargs,
+                )
+                t_start = time.monotonic()
+                last_beat = 0.0
+                while proc.poll() is None:
+                    if cancel_controller.is_cancelled():
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=3.0)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                        cancel_controller.raise_if_cancelled()
+                    elapsed = time.monotonic() - t_start
+                    if elapsed - last_beat >= 2.0:
+                        last_beat = elapsed
+                        _emit(status_cb, f"Running {label} → ~{target_f:,} faces ({int(elapsed)}s)...")
+                    if elapsed > timeout_s:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=3.0)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                        return False
+                    time.sleep(0.15)
+            if proc.returncode != 0:
+                err_txt = ""
+                if err_path.is_file():
+                    err_txt = err_path.read_text(encoding="utf-8", errors="replace").strip()
+                raise RuntimeError(
+                    f"Instant Meshes failed (code {proc.returncode})"
+                    + (f": {err_txt[-300:]}" if err_txt else "")
+                )
+            return out_path.is_file() and out_path.stat().st_size > 0
+
+        # Use remesh_file in a cancelable subprocess so Esc works immediately and
+        # native 4-vertex pure quads are read directly from the output OBJ.
         with tempfile.TemporaryDirectory(prefix="airtestry_im_") as td:
             in_obj = Path(td) / "in.obj"
             out_obj = Path(td) / "out.obj"
             clean_mesh.export(str(in_obj))
-            pyinstantmeshes.remesh_file(
-                str(in_obj),
-                str(out_obj),
-                target_face_count=im_target,
-                rosy=4,
-                posy=4,
-                crease_angle=float(request.crease_angle) if request.crease_angle > 0 else -1.0,
-                extrinsic=True,
-                align_to_boundaries=bool(request.align_to_boundaries),
-                smooth_iterations=max(0, int(request.smooth_iterations)),
-                pure_quad=pure_quad,
-                deterministic=True,
-            )
+
+            ok = _run_im_subprocess(in_obj, out_obj, extrinsic=True, deterministic=False)
+            if not ok:
+                _emit(status_cb, f"{label} stalled — retrying with intrinsic solver...")
+                ok = _run_im_subprocess(
+                    in_obj, out_obj, extrinsic=False, deterministic=False, timeout_s=90.0
+                )
+            if not ok:
+                raise RuntimeError(
+                    "Instant Meshes timed out on this mesh. Try adjusting Target Faces "
+                    "or using Fast QEM Decimation."
+                )
             remesh_verts, raw_polys = _parse_obj_polygons(out_obj)
 
         if len(remesh_verts) == 0 or len(raw_polys) == 0:
@@ -783,35 +904,87 @@ def retopologize_mesh(
     is_watertight = bool(post_mesh.is_watertight)
     if not is_watertight:
         repaired_ok = False
+        _emit(status_cb, "Repairing post-remesh topology & closing holes...")
         try:
-            import pymeshlab
+            import subprocess
+            import sys
+            import tempfile
+            import time
 
-            ms_post = pymeshlab.MeshSet()
-            ms_post.add_mesh(pymeshlab.Mesh(work_verts.astype(np.float64), tri_faces.astype(np.int32)))
-            ms_post.meshing_repair_non_manifold_edges()
-            ms_post.meshing_repair_non_manifold_vertices()
-            ms_post.meshing_remove_connected_component_by_diameter(
-                mincomponentdiag=pymeshlab.PercentageValue(5.0)
-            )
-            ms_post.meshing_close_holes(maxholesize=250)
-            m_post = ms_post.current_mesh()
-            if m_post.face_number() > 0:
-                new_v = m_post.vertex_matrix().astype(np.float32)
-                new_f = m_post.face_matrix().astype(np.uint32)
-                # Remap raw_quad_edges onto repaired vertices via nearest vertex if present
-                if raw_quad_edges is not None and len(new_v) > 0:
-                    from scipy.spatial import cKDTree
+            from airtestry.core.cancellation import cancel_controller
 
-                    tree_r = cKDTree(new_v)
-                    dists, vmap_r = tree_r.query(work_verts, k=1, workers=-1)
-                    e0 = vmap_r[raw_quad_edges[:, 0]]
-                    e1 = vmap_r[raw_quad_edges[:, 1]]
-                    ok_e = (e0 != e1) & (dists[raw_quad_edges[:, 0]] < 1e-4) & (dists[raw_quad_edges[:, 1]] < 1e-4)
-                    raw_quad_edges = np.stack([e0[ok_e], e1[ok_e]], axis=1).astype(np.uint32)
-                work_verts = np.ascontiguousarray(new_v, dtype=np.float32)
-                tri_faces = np.ascontiguousarray(new_f, dtype=np.uint32)
-                is_watertight = bool(trimesh.Trimesh(vertices=work_verts, faces=tri_faces, process=False).is_watertight)
-                repaired_ok = True
+            with tempfile.TemporaryDirectory(prefix="airtestry_post_") as td_post:
+                in_npz = Path(td_post) / "in.npz"
+                out_npz = Path(td_post) / "out.npz"
+                np.savez(in_npz, v=work_verts.astype(np.float64), f=tri_faces.astype(np.int32))
+                post_code = (
+                    "import sys, numpy as np, pymeshlab; "
+                    "d = np.load(sys.argv[1]); "
+                    "ms = pymeshlab.MeshSet(); "
+                    "ms.add_mesh(pymeshlab.Mesh(d['v'], d['f'])); "
+                    "ms.meshing_repair_non_manifold_edges(); "
+                    "ms.meshing_repair_non_manifold_vertices(); "
+                    "ms.meshing_remove_connected_component_by_diameter("
+                    "mincomponentdiag=pymeshlab.PercentageValue(5.0)); "
+                    "ms.meshing_close_holes(maxholesize=80, selfintersection=False); "
+                    "m = ms.current_mesh(); "
+                    "np.savez(sys.argv[2], "
+                    "v=m.vertex_matrix().astype(np.float32), "
+                    "f=m.face_matrix().astype(np.uint32))"
+                )
+                popen_kwargs = (
+                    {"creationflags": subprocess.CREATE_NO_WINDOW}
+                    if sys.platform == "win32"
+                    else {}
+                )
+                proc_post = subprocess.Popen(
+                    [sys.executable, "-c", post_code, str(in_npz), str(out_npz)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    **popen_kwargs,
+                )
+                t_post = time.monotonic()
+                while proc_post.poll() is None:
+                    if cancel_controller.is_cancelled():
+                        proc_post.terminate()
+                        try:
+                            proc_post.wait(timeout=2.0)
+                        except subprocess.TimeoutExpired:
+                            proc_post.kill()
+                        cancel_controller.raise_if_cancelled()
+                    if (time.monotonic() - t_post) > 20.0:
+                        proc_post.terminate()
+                        try:
+                            proc_post.wait(timeout=2.0)
+                        except subprocess.TimeoutExpired:
+                            proc_post.kill()
+                        break
+                    time.sleep(0.1)
+
+                if proc_post.returncode == 0 and out_npz.is_file():
+                    rep = np.load(out_npz)
+                    new_v = rep["v"].astype(np.float32)
+                    new_f = rep["f"].astype(np.uint32)
+                    if len(new_f) > 0:
+                        if raw_quad_edges is not None and len(new_v) > 0:
+                            from scipy.spatial import cKDTree
+
+                            tree_r = cKDTree(new_v)
+                            dists, vmap_r = tree_r.query(work_verts, k=1, workers=-1)
+                            e0 = vmap_r[raw_quad_edges[:, 0]]
+                            e1 = vmap_r[raw_quad_edges[:, 1]]
+                            ok_e = (
+                                (e0 != e1)
+                                & (dists[raw_quad_edges[:, 0]] < 1e-4)
+                                & (dists[raw_quad_edges[:, 1]] < 1e-4)
+                            )
+                            raw_quad_edges = np.stack([e0[ok_e], e1[ok_e]], axis=1).astype(np.uint32)
+                        work_verts = np.ascontiguousarray(new_v, dtype=np.float32)
+                        tri_faces = np.ascontiguousarray(new_f, dtype=np.uint32)
+                        is_watertight = bool(
+                            trimesh.Trimesh(vertices=work_verts, faces=tri_faces, process=False).is_watertight
+                        )
+                        repaired_ok = True
         except Exception:  # noqa: BLE001
             pass
 

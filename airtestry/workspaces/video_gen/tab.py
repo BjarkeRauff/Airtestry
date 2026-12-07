@@ -34,6 +34,7 @@ from airtestry.backends.videogen import (
     VideoGenRequest,
     VideoGenResult,
 )
+from airtestry.backends.videogen.base import DEFAULT_NEGATIVE_PROMPT
 from airtestry.core.paths import OUTPUTS_DIR
 from airtestry.core.workspace_base import BaseWorkspaceTab
 from airtestry.core.workspace_registry import WorkspaceRegistry
@@ -198,6 +199,34 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
         self.prompt_edit.setMinimumHeight(88)
         self.prompt_edit.setMaximumHeight(150)
         form.addWidget(self.prompt_edit)
+
+        # Negative Prompt (Wan 2.2 CFG)
+        neg_header = QHBoxLayout()
+        neg_header.setContentsMargins(0, 0, 0, 0)
+        neg_lbl = QLabel("NEGATIVE PROMPT", content)
+        neg_lbl.setObjectName("sectionLabel")
+        neg_header.addWidget(neg_lbl)
+        neg_header.addStretch(1)
+        self.neg_reset_btn = QPushButton("Reset", content)
+        self.neg_reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.neg_reset_btn.setToolTip("Restore recommended Wan 2.2 negative prompt keywords")
+        self.neg_reset_btn.setFixedHeight(22)
+        self.neg_reset_btn.setStyleSheet(
+            "QPushButton { background: transparent; color: #94A3B8; border: 1px solid #2D3548; "
+            "border-radius: 4px; padding: 0px 8px; font-size: 11px; }"
+            "QPushButton:hover { color: #F8FAFC; border-color: #475569; }"
+        )
+        neg_header.addWidget(self.neg_reset_btn)
+        form.addLayout(neg_header)
+
+        self.neg_prompt_edit = QPlainTextEdit(content)
+        self.neg_prompt_edit.setPlainText(DEFAULT_NEGATIVE_PROMPT)
+        self.neg_prompt_edit.setPlaceholderText(
+            "Keywords to avoid (leave empty to disable negative prompt)..."
+        )
+        self.neg_prompt_edit.setMinimumHeight(64)
+        self.neg_prompt_edit.setMaximumHeight(110)
+        form.addWidget(self.neg_prompt_edit)
 
         # Resolution & Length
         res_lbl = QLabel("RESOLUTION", content)
@@ -417,6 +446,9 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
 
     def _connect_signals(self) -> None:
         self.model_combo.currentIndexChanged.connect(self._refresh_model_status)
+        self.neg_reset_btn.clicked.connect(
+            lambda _c=False: self.neg_prompt_edit.setPlainText(DEFAULT_NEGATIVE_PROMPT)
+        )
         self.load_img_btn.clicked.connect(lambda _c=False: self._on_load_image_clicked())
         self.clear_img_btn.clicked.connect(lambda _c=False: self._clear_start_image())
         self.len_combo.currentIndexChanged.connect(self._on_length_preset_changed)
@@ -534,6 +566,8 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
         self.load_img_btn.setEnabled(not busy)
         self.clear_img_btn.setEnabled(not busy and self._start_image is not None)
         self.model_combo.setEnabled(not busy)
+        self.neg_prompt_edit.setEnabled(not busy)
+        self.neg_reset_btn.setEnabled(not busy)
         if busy:
             self.progress_bar.setRange(0, 0)
             self.progress_bar.show()
@@ -590,6 +624,7 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
 
         request = VideoGenRequest(
             prompt=prompt,
+            negative_prompt=self.neg_prompt_edit.toPlainText().strip(),
             start_image=self._start_image,
             width=int(w),
             height=int(h),

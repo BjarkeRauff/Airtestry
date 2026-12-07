@@ -12,15 +12,19 @@ from PIL import Image
 
 VideoProgressCallback = Callable[[int, int, str], None]
 
+DEFAULT_NEGATIVE_PROMPT: str = (
+    "blurry, out of focus, overexposed, static, flickering, jittery, distorted, "
+    "deformed, extra limbs, fused fingers, low quality, worst quality, "
+    "jpeg artifacts, watermark, subtitles, text, logo, ugly, messy background"
+)
+
 
 @dataclass(slots=True)
 class VideoGenRequest:
     """Parameters for an Image-to-Video or Text-to-Video generation run."""
 
     prompt: str
-    negative_prompt: str = (
-        "blurry, distorted, low quality, worst quality, deformed, static, watermark, text, jpeg artifacts"
-    )
+    negative_prompt: str = DEFAULT_NEGATIVE_PROMPT
     start_image: Image.Image | None = None
     end_image: Image.Image | None = None
     width: int = 832

@@ -67,6 +67,69 @@ def _link_or_copy(src: Path, dst: Path) -> None:
             shutil.copy2(src, dst)
 
 
+def _install_lap_shim_if_missing() -> None:
+    """Provide a pure-Python scipy-backed ``lap.lapjv`` shim when ``lap`` is not installed."""
+    import importlib.machinery
+    import importlib.util
+    import types
+
+    if "lap" in sys.modules or importlib.util.find_spec("lap") is not None:
+        return
+
+    from scipy.optimize import linear_sum_assignment
+
+    def _lapjv(
+        cost: np.ndarray,
+        extend_cost: bool = False,
+        cost_limit: float = float("inf"),
+        return_cost: bool = True,
+    ):
+        c = np.asarray(cost, dtype=np.float64)
+        if c.size == 0:
+            n, m = c.shape if c.ndim == 2 else (0, 0)
+            x = np.full(n, -1, dtype=np.int32)
+            y = np.full(m, -1, dtype=np.int32)
+            return (0.0, x, y) if return_cost else (x, y)
+
+        n, m = c.shape
+        x = np.full(n, -1, dtype=np.int32)
+        y = np.full(m, -1, dtype=np.int32)
+        c_safe = np.nan_to_num(c, nan=1e9, posinf=1e9, neginf=-1e9)
+
+        if extend_cost or n != m or np.isfinite(cost_limit):
+            limit = (
+                float(cost_limit)
+                if np.isfinite(cost_limit)
+                else max(float(np.max(np.abs(c_safe))) * 2.0 + 1.0, 1e6)
+            )
+            padded = np.zeros((n + m, n + m), dtype=np.float64)
+            padded[:n, :m] = np.minimum(c_safe, limit)
+            padded[:n, m:] = limit * 0.5
+            padded[n:, :m] = limit * 0.5
+            row_ind, col_ind = linear_sum_assignment(padded)
+            total_cost = 0.0
+            for r, col in zip(row_ind, col_ind):
+                if r < n and col < m and c_safe[r, col] <= limit:
+                    x[r] = int(col)
+                    y[col] = int(r)
+                    total_cost += float(c_safe[r, col])
+        else:
+            row_ind, col_ind = linear_sum_assignment(c_safe)
+            total_cost = 0.0
+            for r, col in zip(row_ind, col_ind):
+                x[r] = int(col)
+                y[col] = int(r)
+                total_cost += float(c_safe[r, col])
+
+        return (total_cost, x, y) if return_cost else (x, y)
+
+    mod = types.ModuleType("lap")
+    mod.__spec__ = importlib.machinery.ModuleSpec("lap", loader=None)
+    mod.__version__ = "0.5.12"
+    mod.lapjv = _lapjv  # type: ignore[attr-defined]
+    sys.modules["lap"] = mod
+
+
 def _free_gpu() -> None:
     gc.collect()
     if torch.cuda.is_available():
@@ -420,6 +483,10 @@ class ExMRMocapModel(BaseMocapModel):
 
         # Release cached predict YOLO before running Tracker to keep VRAM clean
         self.unload()
+
+        # Install pure-Python scipy-backed `lap` shim if compiled `lap` isn't installed
+        # (prevents ultralytics ByteTrack from failing or trying to pip-install `lap`).
+        _install_lap_shim_if_missing()
 
         tracker = Tracker(str(self.yolo_ckpt()))
         with capture_tqdm_progress(progress_callback):

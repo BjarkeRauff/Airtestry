@@ -248,7 +248,11 @@ def get_model_catalog() -> list[ModelCatalogEntry]:
                 ChecklistItem("dinov3", "Local DINOv3 image feature encoder", is_dir=True),
                 ChecklistItem("rembg", "Local background removal model (u2net.onnx)", is_dir=True),
             ],
-            checklist_note="Includes local dinov3/ and rembg/ subfolders for 100% offline 3D generation.",
+            checklist_note=(
+                "Includes local dinov3/ and rembg/ subfolders for 100% offline 3D generation. "
+                "Also requires the TRELLIS.2 Python worker (.venv_trellis2/ or trellis2 + o_voxel in .venv) "
+                "for the badge to turn green."
+            ),
         ),
         ModelCatalogEntry(
             entry_id="moge_2_vitl_normal",

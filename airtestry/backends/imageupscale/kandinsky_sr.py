@@ -218,7 +218,7 @@ class KandinskyImageSRModel(BaseImageUpscaleModel):
                 if torch.cuda.is_available():
                     vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
                     if vram_gb > 10.0:
-                        tile_batch_size = 2
+                        tile_batch_size = 1
 
                 try:
                     with torch.inference_mode():

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 from datetime import datetime
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -125,6 +126,18 @@ def _load_glb_as_geometry_result(glb_path: Path) -> GeometryResult:
     )
 
 
+def _resolve_trellis2_python() -> Path | None:
+    """Return the Python executable to run TRELLIS.2, checking .venv_trellis2 then active .venv."""
+    if TRELLIS2_VENV_PYTHON.is_file():
+        return TRELLIS2_VENV_PYTHON
+    if (
+        importlib.util.find_spec("trellis2") is not None
+        and importlib.util.find_spec("o_voxel") is not None
+    ):
+        return Path(sys.executable)
+    return None
+
+
 @GeometryRegistry.register
 class Trellis2Model(BaseGeometryModel):
     """Microsoft TRELLIS.2 360° textured 3D asset generator (standalone Airtestry worker)."""
@@ -140,7 +153,7 @@ class Trellis2Model(BaseGeometryModel):
     action_label = "Generate 3D Asset"
 
     def is_downloaded(self) -> bool:
-        if not TRELLIS2_VENV_PYTHON.is_file():
+        if _resolve_trellis2_python() is None:
             return False
         if not (self.local_dir / "pipeline.json").is_file():
             return False
@@ -153,10 +166,11 @@ class Trellis2Model(BaseGeometryModel):
 
     def verify_local_weights(self) -> None:
         self.local_dir.mkdir(parents=True, exist_ok=True)
-        if not TRELLIS2_VENV_PYTHON.is_file():
+        if _resolve_trellis2_python() is None:
             raise FileNotFoundError(
-                f"Airtestry's standalone TRELLIS.2 worker environment is missing:\n"
-                f"{TRELLIS2_VENV_PYTHON}\n\n"
+                f"Airtestry's TRELLIS.2 worker environment is missing:\n"
+                f"{TRELLIS2_VENV_PYTHON}\n"
+                f"(or install trellis2 + o_voxel directly into your active .venv).\n\n"
                 f"See models/_geometry/README.md for setup instructions."
             )
         if not (self.local_dir / "pipeline.json").is_file():
@@ -194,8 +208,9 @@ class Trellis2Model(BaseGeometryModel):
             input_path = Path(tmp_dir) / "input.png"
             request.image.save(input_path)
 
+            worker_python = _resolve_trellis2_python() or TRELLIS2_VENV_PYTHON
             cmd = [
-                str(TRELLIS2_VENV_PYTHON),
+                str(worker_python),
                 "-u",
                 str(runner_script),
                 "--input",

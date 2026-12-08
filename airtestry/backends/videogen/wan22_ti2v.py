@@ -87,6 +87,33 @@ def _fit_image_to_dims(image: Image.Image, width: int, height: int) -> Image.Ima
     return rgb
 
 
+def _install_ftfy_shim_if_missing() -> None:
+    """Provide a pure-Python ``ftfy.fix_text`` shim when ``ftfy`` is not installed."""
+    import html
+    import importlib.machinery
+    import importlib.util
+    import sys
+    import types
+    import unicodedata
+
+    if "ftfy" not in sys.modules and importlib.util.find_spec("ftfy") is None:
+        mod = types.ModuleType("ftfy")
+        mod.__spec__ = importlib.machinery.ModuleSpec("ftfy", loader=None)
+        mod.__version__ = "6.2.0"
+        mod.fix_text = lambda text, *a, **kw: unicodedata.normalize("NFC", html.unescape(str(text)))  # type: ignore[attr-defined]
+        sys.modules["ftfy"] = mod
+
+    ftfy_mod = sys.modules.get("ftfy")
+    if ftfy_mod is not None:
+        for mod_name in (
+            "diffusers.pipelines.wan.pipeline_wan",
+            "diffusers.pipelines.wan.pipeline_wan_i2v",
+        ):
+            m = sys.modules.get(mod_name)
+            if m is not None and not hasattr(m, "ftfy"):
+                setattr(m, "ftfy", ftfy_mod)
+
+
 @VideoGenRegistry.register
 class Wan22TI2VModel(BaseVideoGenModel):
     """Wan 2.2 TI2V-5B (Diffusers) — supports Text-to-Video, Start-Frame I2V, and Start+End Frame I2V."""
@@ -221,7 +248,9 @@ class Wan22TI2VModel(BaseVideoGenModel):
         if progress_callback:
             progress_callback(0, 0, "Loading Wan 2.2 TI2V-5B (8 GB low-VRAM offload)...")
 
+        _install_ftfy_shim_if_missing()
         from diffusers import AutoencoderKLWan, WanImageToVideoPipeline
+        _install_ftfy_shim_if_missing()
 
         vae = AutoencoderKLWan.from_pretrained(
             str(self.local_dir),
@@ -244,7 +273,9 @@ class Wan22TI2VModel(BaseVideoGenModel):
     def _get_t2v_pipe(self) -> Any:
         if self._pipe_t2v is None:
             assert self._pipe_i2v is not None
+            _install_ftfy_shim_if_missing()
             from diffusers import WanPipeline
+            _install_ftfy_shim_if_missing()
 
             self._pipe_t2v = WanPipeline.from_pipe(self._pipe_i2v)
         return self._pipe_t2v

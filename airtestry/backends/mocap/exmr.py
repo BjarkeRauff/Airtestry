@@ -283,6 +283,11 @@ class ExMRMocapModel(BaseMocapModel):
             s = str(p)
             if s not in sys.path:
                 sys.path.insert(0, s)
+
+        # Prefer Airtestry's self-contained third_party/torch_hub/ cache if present
+        local_hub = PROJECT_ROOT / "third_party" / "torch_hub"
+        if (local_hub / "facebookresearch_dinov3_main").is_dir():
+            torch.hub.set_dir(str(local_hub))
         os.environ.setdefault("WANDB_MODE", "disabled")
 
         # Provide a pure OpenCV fallback for PyTurboJPEG on Windows (no native turbojpeg.dll required)

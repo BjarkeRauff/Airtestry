@@ -78,16 +78,17 @@ def _build_uv_preview_mesh(
     """Build a clean UV-mapped 3D preview primitive ('sphere', 'plane', or 'cube')."""
     rep = max(0.5, float(uv_repeat))
     if shape == "plane":
+        # Horizontal XZ ground plane facing +Y (CCW winding from above)
         verts = np.array(
             [
-                [-0.85, -0.85, 0.0],
-                [0.85, -0.85, 0.0],
-                [0.85, 0.85, 0.0],
-                [-0.85, 0.85, 0.0],
+                [-0.85, 0.0, 0.85],
+                [0.85, 0.0, 0.85],
+                [0.85, 0.0, -0.85],
+                [-0.85, 0.0, -0.85],
             ],
             dtype=np.float32,
         )
-        norms = np.array([[0.0, 0.0, 1.0]] * 4, dtype=np.float32)
+        norms = np.array([[0.0, 1.0, 0.0]] * 4, dtype=np.float32)
         uvs = np.array([[0.0, 0.0], [rep, 0.0], [rep, rep], [0.0, rep]], dtype=np.float32)
         faces = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.uint32)
         return verts, norms, uvs, faces

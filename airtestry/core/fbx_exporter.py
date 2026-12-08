@@ -459,6 +459,15 @@ def export_mesh_to_fbx(
         objects_children.append(tex_node)
         connections_children.append(_FBXNode("C", [("S", "OO"), ("L", vid_id), ("L", tex_id)]))
         connections_children.append(_FBXNode("C", [("S", "OP"), ("L", tex_id), ("L", mat_id), ("S", fbx_prop)]))
+        # Also connect standard Stingray/Maya PBR sockets so Blender & Maya auto-wire Roughness/Metallic
+        if key == "roughness":
+            connections_children.append(
+                _FBXNode("C", [("S", "OP"), ("L", tex_id), ("L", mat_id), ("S", "Maya|roughness")])
+            )
+        elif key == "metalness":
+            connections_children.append(
+                _FBXNode("C", [("S", "OP"), ("L", tex_id), ("L", mat_id), ("S", "Maya|metallic")])
+            )
 
     fbx_bytes = _serialize_fbx(
         [

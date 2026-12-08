@@ -194,7 +194,7 @@ def _build_backfill_layer(
 
     if not np.any(far_seed):
         empty_v = np.zeros((0, 3), dtype=np.float32)
-        return empty_v, empty_v, empty_v, np.zeros((0, 3), dtype=np.uint32)
+        return empty_v, empty_v, empty_v, np.zeros((0, 2), dtype=np.float32), np.zeros((0, 3), dtype=np.uint32)
 
     # 2. Exact Euclidean nearest-seed propagation (far faster than JS BFS, C-speed in SciPy)
     dist_px, (ny, nx) = distance_transform_edt(~far_seed, return_distances=True, return_indices=True)
@@ -211,7 +211,7 @@ def _build_backfill_layer(
     bf_mask = (dist_px <= float(margin_px)) & (behind_fg | in_hole | on_collar)
     if not np.any(bf_mask):
         empty_v = np.zeros((0, 3), dtype=np.float32)
-        return empty_v, empty_v, empty_v, np.zeros((0, 3), dtype=np.uint32)
+        return empty_v, empty_v, empty_v, np.zeros((0, 2), dtype=np.float32), np.zeros((0, 3), dtype=np.uint32)
 
     # Smooth propagated disparity (1/z) gently so extended background sheets flow cleanly
     disp = np.where(bf_mask, 1.0 / np.maximum(prop_depth, 1e-4), 0.0).astype(np.float32)
@@ -261,7 +261,8 @@ def _build_backfill_layer(
     faces_grid = np.concatenate([f1, f2], axis=0) if (len(f1) or len(f2)) else np.zeros((0, 3), dtype=np.uint32)
     if len(faces_grid) == 0:
         empty_v = np.zeros((0, 3), dtype=np.float32)
-        return empty_v, empty_v, empty_v, np.zeros((0, 3), dtype=np.uint32)
+        empty_uv = np.zeros((0, 2), dtype=np.float32)
+        return empty_v, empty_v, empty_v, empty_uv, np.zeros((0, 3), dtype=np.uint32)
 
     flat_mask = bf_mask.reshape(-1)
     valid_indices = np.flatnonzero(flat_mask)
@@ -272,8 +273,11 @@ def _build_backfill_layer(
     vcols = bf_cols.reshape(-1, 3)[valid_indices].clip(0.0, 1.0).astype(np.float32)
     vnrms = np.zeros_like(verts, dtype=np.float32)
     vnrms[:, 2] = 1.0
+    rows_bf = (valid_indices // gw).astype(np.float32)
+    cols_bf = (valid_indices % gw).astype(np.float32)
+    vuvs = np.stack([(cols_bf + 0.5) / gw, 1.0 - (rows_bf + 0.5) / gh], axis=-1).astype(np.float32)
     faces = remap[faces_grid].astype(np.uint32)
-    return verts, vcols, vnrms, faces
+    return verts, vcols, vnrms, vuvs, faces
 
 
 def _build_filtered_mesh(
@@ -376,6 +380,11 @@ def _build_filtered_mesh(
     vertices = pts_gl.reshape(-1, 3)[valid_indices]
     vertex_colors = cols.reshape(-1, 3)[valid_indices]
     vertex_normals = nrm.reshape(-1, 3)[valid_indices]
+    rows_v = (valid_indices // gw).astype(np.float32)
+    cols_v = (valid_indices % gw).astype(np.float32)
+    vertex_uvs = np.stack(
+        [(cols_v + 0.5) / gw, 1.0 - (rows_v + 0.5) / gh], axis=-1
+    ).astype(np.float32)
 
     if len(faces_grid) > 0:
         faces = remap[faces_grid].astype(np.uint32)
@@ -385,7 +394,7 @@ def _build_filtered_mesh(
 
     # Optional Occlusion Backfill layer (extends far-side background smoothly behind foreground edges)
     if backfill and len(vertices) > 0:
-        bf_v, bf_c, bf_n, bf_f = _build_backfill_layer(
+        bf_v, bf_c, bf_n, bf_uv, bf_f = _build_backfill_layer(
             rays_gl=rays_gl,
             cols=cols,
             d_safe=d_safe,
@@ -398,9 +407,10 @@ def _build_filtered_mesh(
             vertices = np.concatenate([vertices, bf_v], axis=0)
             vertex_colors = np.concatenate([vertex_colors, bf_c], axis=0)
             vertex_normals = np.concatenate([vertex_normals, bf_n], axis=0)
+            vertex_uvs = np.concatenate([vertex_uvs, bf_uv], axis=0)
             faces = np.concatenate([faces, bf_f + offset], axis=0)
 
-    return vertices, vertex_colors, vertex_normals, faces
+    return vertices, vertex_colors, vertex_normals, vertex_uvs, faces
 
 
 @GeometryRegistry.register
@@ -521,7 +531,7 @@ class MoGe2Model(BaseGeometryModel):
             if fx > 1e-6:
                 fov_x_deg = math.degrees(2.0 * math.atan(0.5 / fx))
 
-        vertices, vertex_colors, vertex_normals, faces = _build_filtered_mesh(
+        vertices, vertex_colors, vertex_normals, vertex_uvs, faces = _build_filtered_mesh(
             points=points,
             colors=img_np,
             normals=normals,
@@ -548,6 +558,8 @@ class MoGe2Model(BaseGeometryModel):
             colors=vertex_colors,
             normals=vertex_normals,
             faces=faces,
+            uvs=vertex_uvs,
+            texture_image=request.image.convert("RGB"),
             depth_preview=depth_preview,
             normal_preview=normal_preview,
             raw_depth=depth,

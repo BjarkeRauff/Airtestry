@@ -275,7 +275,11 @@ class ExMRMocapModel(BaseMocapModel):
                 f"Standalone ExMR source not found at {self.exmr_vendor_dir}. "
                 "Please ensure third_party/ExMR is present."
             )
-        for p in (self.exmr_vendor_dir, self.exmr_vendor_dir / "third_party" / "sam-3d-body"):
+        for p in (
+            self.exmr_vendor_dir,
+            self.exmr_vendor_dir / "third_party" / "sam-3d-body",
+            PROJECT_ROOT / "third_party",
+        ):
             s = str(p)
             if s not in sys.path:
                 sys.path.insert(0, s)

@@ -85,6 +85,83 @@ class _LocalLLM2VecEncoder:
         return tensor, lengths
 
 
+def _write_bvh_pure_python(
+    bvh_path: Path,
+    local_rot_mats: np.ndarray,
+    root_positions: np.ndarray,
+    joint_names: list[str],
+    parents: list[int],
+    rest_offsets: np.ndarray,
+    fps: float = 30.0,
+) -> None:
+    """Pure-Python + SciPy BVH writer fallback (no bvhio / PyGLM required)."""
+    from scipy.spatial.transform import Rotation
+
+    num_frames, num_joints = local_rot_mats.shape[:2]
+    children: dict[int, list[int]] = {i: [] for i in range(num_joints)}
+    roots: list[int] = []
+    for idx, p in enumerate(parents):
+        if p < 0 or p >= num_joints or p == idx:
+            roots.append(idx)
+        else:
+            children[p].append(idx)
+    root_idx = roots[0] if roots else 0
+
+    # Pre-order traversal defines exact channel order in MOTION section
+    order: list[int] = []
+    lines: list[str] = ["HIERARCHY"]
+
+    def _emit_joint(j: int, depth: int, is_root: bool) -> None:
+        order.append(j)
+        indent = "  " * depth
+        tag = "ROOT" if is_root else "JOINT"
+        lines.append(f"{indent}{tag} {joint_names[j]}")
+        lines.append(f"{indent}{{")
+        off = rest_offsets[j]
+        lines.append(f"{indent}  OFFSET {off[0]:.6f} {off[1]:.6f} {off[2]:.6f}")
+        if is_root:
+            lines.append(
+                f"{indent}  CHANNELS 6 Xposition Yposition Zposition Zrotation Yrotation Xrotation"
+            )
+        else:
+            lines.append(f"{indent}  CHANNELS 3 Zrotation Yrotation Xrotation")
+        kids = children[j]
+        if not kids:
+            lines.append(f"{indent}  End Site")
+            lines.append(f"{indent}  {{")
+            lines.append(f"{indent}    OFFSET 0.000000 0.050000 0.000000")
+            lines.append(f"{indent}  }}")
+        else:
+            for c in kids:
+                _emit_joint(c, depth + 1, is_root=False)
+        lines.append(f"{indent}}}")
+
+    _emit_joint(root_idx, 0, is_root=True)
+
+    # Convert (T, J, 3, 3) local rotation matrices to ZYX Euler degrees in one vectorized pass
+    eulers = (
+        Rotation.from_matrix(local_rot_mats.reshape(-1, 3, 3))
+        .as_euler("ZYX", degrees=True)
+        .reshape(num_frames, num_joints, 3)
+    )
+
+    lines.append("MOTION")
+    lines.append(f"Frames: {num_frames}")
+    lines.append(f"Frame Time: {1.0 / max(float(fps), 1.0):.6f}")
+
+    for t in range(num_frames):
+        vals: list[str] = []
+        for k, j in enumerate(order):
+            if k == 0:
+                rp = root_positions[t]
+                vals.append(f"{rp[0]:.6f} {rp[1]:.6f} {rp[2]:.6f}")
+            e = eulers[t, j]
+            vals.append(f"{e[0]:.6f} {e[1]:.6f} {e[2]:.6f}")
+        lines.append(" ".join(vals))
+
+    bvh_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 @AnimationRegistry.register
 class KimodoSomaModel(BaseAnimationModel):
     """NVIDIA Kimodo-SOMA-RP v1.2 — 30/77-joint human motion diffusion with CPU Llama-3 encoder."""
@@ -390,14 +467,35 @@ class KimodoSomaModel(BaseAnimationModel):
         joints_rot_t = torch.from_numpy(global_rot_mats).to(self._device)
         local_rot_mats = global_rots_to_local_rots(joints_rot_t, skeleton)
         root_positions = joints_pos_t[:, skeleton.root_idx, :]
-        save_motion_bvh(
-            str(bvh_path),
-            local_rot_mats,
-            root_positions,
-            skeleton=skeleton,
-            fps=fps,
-            standard_tpose=request.standard_tpose,
-        )
+        try:
+            save_motion_bvh(
+                str(bvh_path),
+                local_rot_mats,
+                root_positions,
+                skeleton=skeleton,
+                fps=fps,
+                standard_tpose=request.standard_tpose,
+            )
+        except ImportError:
+            # Pure-Python + SciPy BVH fallback when optional bvhio/PyGLM isn't installed
+            rest_j = getattr(skeleton, "neutral_joints", None)
+            if rest_j is not None:
+                rest_np = rest_j.detach().cpu().numpy().astype(np.float32)
+            else:
+                rest_np = posed_joints[0].astype(np.float32)
+            offsets = np.zeros_like(rest_np)
+            for j_idx, p_idx in enumerate(parents):
+                if 0 <= p_idx < len(rest_np) and p_idx != j_idx:
+                    offsets[j_idx] = rest_np[j_idx] - rest_np[p_idx]
+            _write_bvh_pure_python(
+                bvh_path,
+                local_rot_mats.detach().cpu().numpy().astype(np.float64),
+                root_positions.detach().cpu().numpy().astype(np.float64),
+                joint_names=joint_names,
+                parents=parents,
+                rest_offsets=offsets,
+                fps=fps,
+            )
 
         return AnimationResult(
             joints=posed_joints,

@@ -277,7 +277,7 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
         s_lbl.setObjectName("sectionLabel")
         self.steps_spin = QSpinBox(content)
         self.steps_spin.setRange(10, 50)
-        self.steps_spin.setValue(30)
+        self.steps_spin.setValue(20)
         steps_col.addWidget(s_lbl)
         steps_col.addWidget(self.steps_spin)
 
@@ -289,7 +289,7 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
         self.cfg_spin.setRange(1.0, 12.0)
         self.cfg_spin.setSingleStep(0.5)
         self.cfg_spin.setDecimals(1)
-        self.cfg_spin.setValue(5.0)
+        self.cfg_spin.setValue(2.5)
         cfg_col.addWidget(c_lbl)
         cfg_col.addWidget(self.cfg_spin)
 

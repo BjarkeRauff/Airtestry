@@ -9,12 +9,17 @@ import sys
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
+    QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSpinBox,
     QStatusBar,
     QTabWidget,
     QVBoxLayout,
@@ -364,11 +369,42 @@ class MainWindow(QMainWindow):
         if self.statusBar() is not None:
             self.statusBar().showMessage("Freed loaded models from RAM & GPU VRAM")
 
+    @staticmethod
+    def _normalize_responsive_widgets(root: QWidget) -> None:
+        """Ensure combo boxes, spinboxes, and scroll areas shrink cleanly without X-clipping on Linux."""
+        for cb in root.findChildren(QComboBox):
+            cb.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            cb.setMinimumContentsLength(6)
+            if cb.minimumWidth() == 0:
+                sp = cb.sizePolicy()
+                sp.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+                cb.setSizePolicy(sp)
+            view = cb.view()
+            if view is not None:
+                view.setTextElideMode(Qt.TextElideMode.ElideNone)
+
+        for spin in (*root.findChildren(QSpinBox), *root.findChildren(QDoubleSpinBox)):
+            if spin.minimumWidth() == 0 and spin.maximumWidth() > 1000:
+                spin.setMinimumWidth(54)
+
+        for scroll in root.findChildren(QScrollArea):
+            if scroll.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff:
+                scroll.setWidgetResizable(True)
+                inner = scroll.widget()
+                if inner is not None:
+                    inner.setMinimumWidth(0)
+                    sp = inner.sizePolicy()
+                    sp.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+                    inner.setSizePolicy(sp)
+
     def _load_registered_workspaces(self) -> None:
         self._all_workspaces.clear()
         self._default_workspace_order.clear()
         for tab_cls in WorkspaceRegistry.get_tabs():
             ws = tab_cls()
+            self._normalize_responsive_widgets(ws)
             self._all_workspaces[ws.tab_id] = ws
             self._default_workspace_order.append(ws.tab_id)
 

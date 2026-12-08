@@ -31,8 +31,8 @@ class VideoGenRequest:
     height: int = 480
     num_frames: int = 49  # Wan requires 4k + 1 frames (e.g. 33, 49, 81, 121)
     fps: int = 24
-    num_inference_steps: int = 30
-    guidance_scale: float = 5.0
+    num_inference_steps: int = 20
+    guidance_scale: float = 2.5
     seed: int | None = None
 
 

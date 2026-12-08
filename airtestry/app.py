@@ -17,7 +17,7 @@ from airtestry.backends.imagediffusion import register_builtin_imagediffusion_mo
 from airtestry.backends.imageupscale import register_builtin_imageupscale_models
 from airtestry.backends.mocap import register_builtin_mocap_models
 from airtestry.backends.videogen import register_builtin_videogen_models
-from airtestry.core.paths import ensure_model_directories
+from airtestry.core.paths import PROJECT_ROOT, ensure_model_directories
 from airtestry.theme import apply_theme
 from airtestry.ui.main_window import MainWindow
 from airtestry.workspaces import register_builtin_workspaces
@@ -41,6 +41,10 @@ def _configure_gpu_runtime() -> None:
 
 def create_application(argv: list[str] | None = None) -> tuple[QApplication, MainWindow]:
     """Create and configure the QApplication and MainWindow."""
+    third_party_dir = str(PROJECT_ROOT / "third_party")
+    if third_party_dir not in sys.path:
+        sys.path.append(third_party_dir)
+
     _configure_gpu_runtime()
 
     # Set Windows AppUserModelID BEFORE QApplication initializes COM/Shell so the

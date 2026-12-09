@@ -34,6 +34,10 @@ class RigRequest:
     num_beams: int = 4  # 4 (Fast), 8 (Balanced), 15 (High Quality)
     predict_skinning: bool = True
     seed: int = 42
+    skin_sample_verts: int = 8192  # 8192, 16384, 32768, or 0 (Full Mesh)
+    skin_smooth_passes: int = 2
+    skin_max_influences: int = 4  # 4 (glTF/Game), 6, 8 (DCC), or 0 (Unlimited)
+    skin_prune_threshold: float = 0.02
 
 
 @dataclass(slots=True)
@@ -48,10 +52,67 @@ class RigResult:
     parents: np.ndarray  # (J,) int32 parent indices (-1 for root)
     joint_names: list[str]
     output_glb_path: Path | None = None
-    skin_weights: np.ndarray | None = None  # (V, J) float32
+    skin_weights: np.ndarray | None = None  # (V, J) float32 active cleaned weights
+    raw_skin_weights: np.ndarray | None = None  # (V, J) float32 raw predicted weights
     uvs: np.ndarray | None = None
     pbr_maps: dict[str, Image.Image] = field(default_factory=dict)
     elapsed_sec: float = 0.0
+
+
+def postprocess_skin_weights(
+    weights: np.ndarray,
+    faces: np.ndarray,
+    smooth_passes: int = 2,
+    max_influences: int = 4,
+    prune_threshold: float = 0.02,
+) -> np.ndarray:
+    """Clean up per-vertex skinning weights with Laplacian smoothing, pruning, and top-K clamping."""
+    w = np.maximum(np.asarray(weights, dtype=np.float32), 0.0)
+    n_verts, n_joints = w.shape
+    if n_verts == 0 or n_joints == 0:
+        return w
+
+    # 1. Mesh-topology Laplacian smoothing (averages each vertex with its connected neighbors)
+    n_smooth = max(0, int(smooth_passes))
+    if n_smooth > 0 and faces is not None and len(faces) > 0:
+        from scipy.sparse import coo_matrix
+
+        f = np.asarray(faces, dtype=np.int64)
+        rows = np.concatenate([f[:, 0], f[:, 1], f[:, 1], f[:, 2], f[:, 2], f[:, 0]])
+        cols = np.concatenate([f[:, 1], f[:, 0], f[:, 2], f[:, 1], f[:, 0], f[:, 2]])
+        adj = coo_matrix(
+            (np.ones(len(rows), dtype=np.float32), (rows, cols)),
+            shape=(n_verts, n_verts),
+        ).tocsr()
+        adj.data[:] = 1.0
+        deg = np.asarray(adj.sum(axis=1)).reshape(-1)
+        inv_deg = np.where(deg > 0, 1.0 / np.maximum(deg, 1.0), 0.0).astype(np.float32)
+        for _ in range(n_smooth):
+            nbr_avg = (adj @ w) * inv_deg[:, None]
+            has_nbr = (deg > 0)[:, None]
+            w = np.where(has_nbr, 0.55 * w + 0.45 * nbr_avg, w)
+
+    # 2. Prune tiny stray bleed weights (preserving each vertex's dominant bone)
+    thresh = max(0.0, float(prune_threshold))
+    if thresh > 0.0:
+        top_bone = np.argmax(w, axis=1)
+        top_val = w[np.arange(n_verts), top_bone]
+        w = np.where(w >= thresh, w, 0.0)
+        w[np.arange(n_verts), top_bone] = np.maximum(w[np.arange(n_verts), top_bone], top_val)
+
+    # 3. Clamp to top-K bone influences per vertex (e.g. 4 for glTF/Unity/Unreal)
+    k_max = int(max_influences)
+    if 0 < k_max < n_joints:
+        top_idx = np.argpartition(w, -k_max, axis=1)[:, -k_max:]
+        clamped = np.zeros_like(w)
+        row_idx = np.arange(n_verts)[:, None]
+        clamped[row_idx, top_idx] = w[row_idx, top_idx]
+        w = clamped
+
+    # 4. Renormalize so every vertex's weights sum strictly to 1.0
+    row_sum = w.sum(axis=-1, keepdims=True)
+    w = w / np.maximum(row_sum, 1e-8)
+    return w.astype(np.float32)
 
 
 def _emit(cb: StatusCallback | None, msg: str) -> None:
@@ -346,6 +407,7 @@ class UniRigModel:
         normals: np.ndarray,
         joints: np.ndarray,
         parents: np.ndarray,
+        skin_sample_verts: int,
         status_cb: StatusCallback | None,
         progress_cb: ProgressCallback | None,
     ) -> np.ndarray:
@@ -382,10 +444,10 @@ class UniRigModel:
         device = torch.device(self._device)
         skin_model = skin_model.to(device).eval()
 
-        # Subsample vertices to <= 8192 for fast 8 GB VRAM inference, then transfer via kNN if needed
+        # Subsample vertices if requested (0 = full mesh), then transfer back via distance-weighted kNN
         n_full = len(norm_verts)
-        max_skin_verts = 8192
-        if n_full > max_skin_verts:
+        max_skin_verts = int(skin_sample_verts)
+        if max_skin_verts > 0 and n_full > max_skin_verts:
             rng = np.random.default_rng(42)
             sub_idx = np.sort(rng.choice(n_full, size=max_skin_verts, replace=False))
             work_v = norm_verts[sub_idx]
@@ -420,11 +482,17 @@ class UniRigModel:
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-        # Transfer back to full mesh vertices if subsampled
+        # Transfer back to full mesh vertices via inverse-distance weighted kNN (smooth boundaries)
         if sub_idx is not None:
             tree = cKDTree(work_v)
-            _, nn = tree.query(norm_verts, k=1, workers=-1)
-            weights_full = weights_work[nn]
+            k_nn = min(6, len(work_v))
+            dists, nn = tree.query(norm_verts, k=k_nn, workers=-1)
+            if k_nn == 1:
+                weights_full = weights_work[nn]
+            else:
+                inv_d = 1.0 / np.maximum(dists, 1e-6)
+                inv_d = inv_d / inv_d.sum(axis=-1, keepdims=True)
+                weights_full = np.einsum("vk,vkj->vj", inv_d, weights_work[nn]).astype(np.float32)
         else:
             weights_full = weights_work
 
@@ -458,15 +526,24 @@ class UniRigModel:
             progress_cb=progress_cb,
         )
 
+        raw_skin_weights: np.ndarray | None = None
         skin_weights: np.ndarray | None = None
         if request.predict_skinning:
-            skin_weights = self._run_skinning_stage(
+            raw_skin_weights = self._run_skinning_stage(
                 norm_verts=norm_v,
                 normals=src.normals,
                 joints=norm_joints,
                 parents=parents,
+                skin_sample_verts=request.skin_sample_verts,
                 status_cb=status_cb,
                 progress_cb=progress_cb,
+            )
+            skin_weights = postprocess_skin_weights(
+                weights=raw_skin_weights,
+                faces=src.faces,
+                smooth_passes=request.skin_smooth_passes,
+                max_influences=request.skin_max_influences,
+                prune_threshold=request.skin_prune_threshold,
             )
 
         # Un-normalize joints back to original mesh world space
@@ -484,6 +561,7 @@ class UniRigModel:
             parents=parents,
             joint_names=names,
             skin_weights=skin_weights,
+            raw_skin_weights=raw_skin_weights,
             uvs=src.uvs,
             pbr_maps=src.pbr_maps,
             elapsed_sec=elapsed,

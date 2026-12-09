@@ -145,6 +145,7 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
         form.addWidget(model_lbl)
 
         self.model_combo = QComboBox(content)
+        self.model_combo.setToolTip("Select the local video generation model (Text-to-Video or Image-to-Video).")
         form.addWidget(self.model_combo)
 
         self.model_status_label = QLabel("", content)
@@ -198,6 +199,7 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
         )
         self.prompt_edit.setMinimumHeight(88)
         self.prompt_edit.setMaximumHeight(150)
+        self.prompt_edit.setToolTip("Describe the camera movement, subject action, lighting, and atmosphere for the video clip.")
         form.addWidget(self.prompt_edit)
 
         # Negative Prompt (Wan 2.2 CFG)
@@ -226,6 +228,7 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
         )
         self.neg_prompt_edit.setMinimumHeight(64)
         self.neg_prompt_edit.setMaximumHeight(110)
+        self.neg_prompt_edit.setToolTip("Visual artifacts or traits to suppress during classifier-free guidance (leave empty to disable).")
         form.addWidget(self.neg_prompt_edit)
 
         # Resolution & Length
@@ -236,6 +239,7 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
         self.res_combo = QComboBox(content)
         for label, w, h in VIDEO_RESOLUTIONS:
             self.res_combo.addItem(label, userData=(w, h))
+        self.res_combo.setToolTip("Output video width and height in pixels. Higher resolutions require more VRAM and time.")
         form.addWidget(self.res_combo)
 
         len_lbl = QLabel("CLIP LENGTH", content)
@@ -246,6 +250,7 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
         for label, frames in VIDEO_LENGTHS:
             self.len_combo.addItem(label, userData=frames)
         self.len_combo.setCurrentIndex(1)  # 49 frames (~2.0s) default
+        self.len_combo.setToolTip("Number of frames to generate (at 24 FPS). Choose Custom to enter any 4k+1 frame count.")
         form.addWidget(self.len_combo)
 
         self.custom_frames_row = QWidget(content)
@@ -278,6 +283,7 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
         self.steps_spin = QSpinBox(content)
         self.steps_spin.setRange(10, 50)
         self.steps_spin.setValue(20)
+        self.steps_spin.setToolTip("Number of denoising diffusion steps. Higher values improve temporal stability and detail at the cost of speed.")
         steps_col.addWidget(s_lbl)
         steps_col.addWidget(self.steps_spin)
 
@@ -290,6 +296,7 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
         self.cfg_spin.setSingleStep(0.5)
         self.cfg_spin.setDecimals(1)
         self.cfg_spin.setValue(2.5)
+        self.cfg_spin.setToolTip("Classifier-Free Guidance scale. Controls how strongly generation adheres to your prompt vs natural motion.")
         cfg_col.addWidget(c_lbl)
         cfg_col.addWidget(self.cfg_spin)
 
@@ -300,6 +307,7 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
         self.seed_spin = QSpinBox(content)
         self.seed_spin.setRange(-1, 2_147_483_647)
         self.seed_spin.setValue(-1)
+        self.seed_spin.setToolTip("Random seed for video generation (-1 picks a fresh random seed every run).")
         seed_col.addWidget(sd_lbl)
         seed_col.addWidget(self.seed_spin)
 
@@ -425,6 +433,7 @@ class VideoGenWorkspaceTab(BaseWorkspaceTab):
         self.timeline_slider.setObjectName("abSlider")
         self.timeline_slider.setRange(0, 0)
         self.timeline_slider.setEnabled(False)
+        self.timeline_slider.setToolTip("Scrub through generated video frames.")
         tl.addWidget(self.timeline_slider, stretch=1)
 
         self.frame_label = QLabel("0 / 0  •  0.00s", timeline)

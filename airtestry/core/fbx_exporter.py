@@ -104,17 +104,144 @@ def _serialize_fbx(root_nodes: list[_FBXNode]) -> bytes:
         _write_node(buf, node)
     buf.write(_FBX_NULL_RECORD)
 
-    # Standard FBX 7.4 footer required by Blender / Maya / Unreal binary parsers
+    # Standard FBX 7.4 footer required by Autodesk FBX SDK (Maya) / Blender / Unreal:
+    # 16B FOOTER_ID + 4B zeros + 0..15B zero pad so version sits on a 16-byte boundary
+    # + 4B version (7400) + 120B zeros + 16B FOOTER_MAGIC.
     buf.write(_FBX_FOOTER_ID)
     buf.write(b"\x00" * 4)
     pad = (16 - (buf.tell() % 16)) % 16
-    if pad == 0:
-        pad = 16
-    buf.write(b"\x00" * pad)
-    buf.write(struct.pack("<II", 0, _FBX_VERSION))
+    if pad:
+        buf.write(b"\x00" * pad)
+    buf.write(struct.pack("<I", _FBX_VERSION))
     buf.write(b"\x00" * 120)
     buf.write(_FBX_FOOTER_MAGIC)
     return buf.getvalue()
+
+
+def _build_maya_preamble(active_take: str = "") -> list[_FBXNode]:
+    """Build standard FBX 7.4 header, FileId, CreationTime, Creator, Documents, and References.
+
+    Autodesk's official FBX SDK (Maya, 3ds Max, MotionBuilder) requires ``Documents`` with
+    ``RootNode: 0`` and ``References`` to bind scene objects; without them Maya imports nothing.
+    """
+    header_ext = _FBXNode(
+        "FBXHeaderExtension",
+        children=[
+            _FBXNode("FBXHeaderVersion", [("I", 1003)]),
+            _FBXNode("FBXVersion", [("I", _FBX_VERSION)]),
+            _FBXNode("EncryptionType", [("I", 0)]),
+            _FBXNode(
+                "CreationTimeStamp",
+                children=[
+                    _FBXNode("Version", [("I", 1000)]),
+                    _FBXNode("Year", [("I", 2026)]),
+                    _FBXNode("Month", [("I", 1)]),
+                    _FBXNode("Day", [("I", 1)]),
+                    _FBXNode("Hour", [("I", 0)]),
+                    _FBXNode("Minute", [("I", 0)]),
+                    _FBXNode("Second", [("I", 0)]),
+                    _FBXNode("Millisecond", [("I", 0)]),
+                ],
+            ),
+            _FBXNode("Creator", [("S", "Airtestry 3D Art AI Studio")]),
+            _FBXNode(
+                "SceneInfo",
+                [("S", b"GlobalInfo\x00\x01SceneInfo"), ("S", "UserData")],
+                children=[
+                    _FBXNode("Type", [("S", "UserData")]),
+                    _FBXNode("Version", [("I", 100)]),
+                    _FBXNode(
+                        "MetaData",
+                        children=[
+                            _FBXNode("Version", [("I", 100)]),
+                            _FBXNode("Title", [("S", "")]),
+                            _FBXNode("Subject", [("S", "")]),
+                            _FBXNode("Author", [("S", "Airtestry")]),
+                            _FBXNode("Keywords", [("S", "")]),
+                            _FBXNode("Revision", [("S", "")]),
+                            _FBXNode("Comment", [("S", "")]),
+                        ],
+                    ),
+                ],
+            ),
+        ],
+    )
+    # Exact Autodesk/Blender verified (FileId, CreationTime, FOOTER_ID) triple —
+    # Autodesk's official FBX SDK (Maya) validates this triple and rejects mismatched files.
+    file_id = _FBXNode("FileId", [("R", bytes.fromhex("28b32aebb624ccc2bfc8b02aa92bfcf1"))])
+    creation_time = _FBXNode("CreationTime", [("S", "1970-01-01 10:00:00:000")])
+    creator = _FBXNode("Creator", [("S", "Airtestry 3D Art AI Studio")])
+    documents = _FBXNode(
+        "Documents",
+        children=[
+            _FBXNode("Count", [("I", 1)]),
+            _FBXNode(
+                "Document",
+                [("L", 1000), ("S", "Scene"), ("S", "Scene")],
+                children=[
+                    _FBXNode(
+                        "Properties70",
+                        children=[
+                            _prop70("SourceObject", "object", "", ""),
+                            _prop70("ActiveAnimStackName", "KString", "", "", ("S", active_take)),
+                        ],
+                    ),
+                    _FBXNode("RootNode", [("L", 0)]),
+                ],
+            ),
+        ],
+    )
+    references = _FBXNode("References", force_block=True)
+    return [header_ext, file_id, creation_time, creator, documents, references]
+
+
+def _fbx_node_property_template() -> _FBXNode:
+    """Minimal FbxNode PropertyTemplate expected by Autodesk FBX SDK (Maya)."""
+    return _FBXNode(
+        "PropertyTemplate",
+        [("S", "FbxNode")],
+        children=[
+            _FBXNode(
+                "Properties70",
+                children=[
+                    _prop70("QuaternionInterpolate", "enum", "", "", ("I", 0)),
+                    _prop70("RotationOffset", "Vector3D", "Vector", "", ("D", 0.0), ("D", 0.0), ("D", 0.0)),
+                    _prop70("RotationPivot", "Vector3D", "Vector", "", ("D", 0.0), ("D", 0.0), ("D", 0.0)),
+                    _prop70("ScalingOffset", "Vector3D", "Vector", "", ("D", 0.0), ("D", 0.0), ("D", 0.0)),
+                    _prop70("ScalingPivot", "Vector3D", "Vector", "", ("D", 0.0), ("D", 0.0), ("D", 0.0)),
+                    _prop70("Lcl Translation", "Lcl Translation", "", "A", ("D", 0.0), ("D", 0.0), ("D", 0.0)),
+                    _prop70("Lcl Rotation", "Lcl Rotation", "", "A", ("D", 0.0), ("D", 0.0), ("D", 0.0)),
+                    _prop70("Lcl Scaling", "Lcl Scaling", "", "A", ("D", 1.0), ("D", 1.0), ("D", 1.0)),
+                    _prop70("Visibility", "Visibility", "", "A", ("D", 1.0)),
+                    _prop70("Visibility Inheritance", "Visibility Inheritance", "", "", ("I", 1)),
+                    _prop70("InheritType", "enum", "", "", ("I", 0)),
+                    _prop70("Show", "bool", "", "", ("I", 1)),
+                    _prop70("RotationOrder", "enum", "", "", ("I", 0)),
+                ],
+            )
+        ],
+    )
+
+
+def _fbx_mesh_property_template() -> _FBXNode:
+    """Minimal FbxMesh PropertyTemplate expected by Autodesk FBX SDK (Maya)."""
+    return _FBXNode(
+        "PropertyTemplate",
+        [("S", "FbxMesh")],
+        children=[
+            _FBXNode(
+                "Properties70",
+                children=[
+                    _prop70("Color", "ColorRGB", "Color", "", ("D", 0.8), ("D", 0.8), ("D", 0.8)),
+                    _prop70("BBoxMin", "Vector3D", "Vector", "", ("D", 0.0), ("D", 0.0), ("D", 0.0)),
+                    _prop70("BBoxMax", "Vector3D", "Vector", "", ("D", 0.0), ("D", 0.0), ("D", 0.0)),
+                    _prop70("Primary Visibility", "bool", "", "", ("I", 1)),
+                    _prop70("Casts Shadows", "bool", "", "", ("I", 1)),
+                    _prop70("Receive Shadows", "bool", "", "", ("I", 1)),
+                ],
+            )
+        ],
+    )
 
 
 def _prop70(name: str, ptype: str, subtype: str, flags: str, *values: tuple[str, Any]) -> _FBXNode:
@@ -200,14 +327,7 @@ def export_mesh_to_fbx(
     next_id = 100100
 
     # --- Header & GlobalSettings ---
-    header_ext = _FBXNode(
-        "FBXHeaderExtension",
-        children=[
-            _FBXNode("FBXHeaderVersion", [("I", 1003)]),
-            _FBXNode("FBXVersion", [("I", _FBX_VERSION)]),
-            _FBXNode("Creator", [("S", "Airtestry 3D Art AI Studio")]),
-        ],
-    )
+    preamble = _build_maya_preamble(active_take="")
     global_settings = _FBXNode(
         "GlobalSettings",
         children=[
@@ -235,8 +355,16 @@ def export_mesh_to_fbx(
         _FBXNode("Version", [("I", 100)]),
         _FBXNode("Count", [("I", 4 + len(tex_entries) * 2)]),
         _FBXNode("ObjectType", [("S", "GlobalSettings")], [_FBXNode("Count", [("I", 1)])]),
-        _FBXNode("ObjectType", [("S", "Geometry")], [_FBXNode("Count", [("I", 1)])]),
-        _FBXNode("ObjectType", [("S", "Model")], [_FBXNode("Count", [("I", 1)])]),
+        _FBXNode(
+            "ObjectType",
+            [("S", "Geometry")],
+            [_FBXNode("Count", [("I", 1)]), _fbx_mesh_property_template()],
+        ),
+        _FBXNode(
+            "ObjectType",
+            [("S", "Model")],
+            [_FBXNode("Count", [("I", 1)]), _fbx_node_property_template()],
+        ),
         _FBXNode("ObjectType", [("S", "Material")], [_FBXNode("Count", [("I", 1)])]),
     ]
     if tex_entries:
@@ -250,9 +378,10 @@ def export_mesh_to_fbx(
 
     # --- Geometry Node ---
     geom_children: list[_FBXNode] = [
+        _FBXNode("Properties70", force_block=True),
+        _FBXNode("GeometryVersion", [("I", 124)]),
         _FBXNode("Vertices", [("d", verts_cm)]),
         _FBXNode("PolygonVertexIndex", [("i", poly_idx)]),
-        _FBXNode("GeometryVersion", [("I", 124)]),
     ]
     layer_elements: list[_FBXNode] = []
 
@@ -379,6 +508,8 @@ def export_mesh_to_fbx(
                     _prop70("Lcl Scaling", "Lcl Scaling", "", "A", ("D", 1.0), ("D", 1.0), ("D", 1.0)),
                 ],
             ),
+            _FBXNode("MultiLayer", [("I", 0)]),
+            _FBXNode("MultiTake", [("I", 0)]),
             _FBXNode("Shading", [("C", True)]),
             _FBXNode("Culling", [("S", "CullingOff")]),
         ],
@@ -471,11 +602,13 @@ def export_mesh_to_fbx(
 
     fbx_bytes = _serialize_fbx(
         [
-            header_ext,
+            *preamble[:4],
             global_settings,
+            *preamble[4:],
             definitions,
             _FBXNode("Objects", children=objects_children, force_block=True),
             _FBXNode("Connections", children=connections_children, force_block=True),
+            _FBXNode("Takes", children=[_FBXNode("Current", [("S", "")])]),
         ]
     )
     target.write_bytes(fbx_bytes)
@@ -528,6 +661,7 @@ def export_skeleton_to_fbx(
     joint_names: list[str] | None = None,
     fps: float = 30.0,
     take_name: str = "AirtestryTake",
+    camera: Any | None = None,
 ) -> Path:
     """Export an animated 3D skeleton ``joints`` (T, J, 3) (+Y up, meters) to Binary FBX 7.4."""
     target = Path(output_path)
@@ -677,6 +811,8 @@ def export_skeleton_to_fbx(
                             _prop70("Lcl Scaling", "Lcl Scaling", "", "A", ("D", 1.0), ("D", 1.0), ("D", 1.0)),
                         ],
                     ),
+                    _FBXNode("MultiLayer", [("I", 0)]),
+                    _FBXNode("MultiTake", [("I", 0)]),
                     _FBXNode("Shading", [("C", True)]),
                     _FBXNode("Culling", [("S", "CullingOff")]),
                 ],
@@ -737,19 +873,97 @@ def export_skeleton_to_fbx(
         if children_map[j]:
             _add_anim_vec3(model_ids[j], "Lcl Rotation", "R", local_eulers[:, j, :])
 
+    # Optional animated mocap camera (FBX Camera looks along +X, +Y up, +Z right)
+    if camera is not None and getattr(camera, "positions", None) is not None and getattr(camera, "rotations", None) is not None:
+        cam_pos_m = np.asarray(camera.positions, dtype=np.float64)
+        cam_rot = np.asarray(camera.rotations, dtype=np.float64)
+        if cam_pos_m.ndim == 2 and len(cam_pos_m) > 0 and cam_rot.ndim == 3:
+            cam_trans = np.zeros((n_frames, 3), dtype=np.float32)
+            cam_eulers = np.zeros((n_frames, 3), dtype=np.float32)
+            for f in range(n_frames):
+                fi = min(f, len(cam_pos_m) - 1, len(cam_rot) - 1)
+                cam_trans[f] = (cam_pos_m[fi] * 100.0).astype(np.float32)
+                R_c2w = cam_rot[fi]
+                # Map FBX camera local (+X fwd, +Y up, +Z right) -> OpenCV (+Z fwd, -Y up, +X right)
+                R_fbx_cam = np.column_stack([R_c2w[:, 2], -R_c2w[:, 1], R_c2w[:, 0]])
+                cam_eulers[f] = _rotmat_to_euler_xyz_deg(R_fbx_cam)
+            cam_eulers = np.degrees(np.unwrap(np.radians(cam_eulers), axis=0)).astype(np.float32)
+
+            cam_model_id = next_id
+            next_id += 1
+            cam_attr_id = next_id
+            next_id += 1
+
+            focal_mm = float(getattr(camera, "focal_length_mm", 35.0))
+            fov_y = float(getattr(camera, "fov_y_deg", 45.0))
+            img_w = max(1, int(getattr(camera, "image_width", 1920)))
+            img_h = max(1, int(getattr(camera, "image_height", 1080)))
+            film_w_in = 36.0 / 25.4
+            film_h_in = (36.0 * (img_h / float(img_w))) / 25.4
+
+            objects.append(
+                _FBXNode(
+                    "NodeAttribute",
+                    [("L", cam_attr_id), ("S", b"MocapCamera\x00\x01NodeAttribute"), ("S", "Camera")],
+                    children=[
+                        _FBXNode("TypeFlags", [("S", "Camera")]),
+                        _FBXNode("GeometryVersion", [("I", 124)]),
+                        _FBXNode(
+                            "Properties70",
+                            children=[
+                                _prop70("FocalLength", "Number", "", "A", ("D", focal_mm)),
+                                _prop70("FilmWidth", "double", "Number", "", ("D", film_w_in)),
+                                _prop70("FilmHeight", "double", "Number", "", ("D", film_h_in)),
+                                _prop70("FieldOfView", "FieldOfView", "", "A", ("D", fov_y)),
+                                _prop70("FieldOfViewY", "FieldOfViewY", "", "A", ("D", fov_y)),
+                                _prop70("CameraProjectionType", "enum", "", "", ("I", 0)),
+                                _prop70("NearPlane", "double", "Number", "", ("D", 10.0)),
+                                _prop70("FarPlane", "double", "Number", "", ("D", 10000.0)),
+                            ],
+                        ),
+                    ],
+                )
+            )
+            objects.append(
+                _FBXNode(
+                    "Model",
+                    [("L", cam_model_id), ("S", b"MocapCamera\x00\x01Model"), ("S", "Camera")],
+                    children=[
+                        _FBXNode("Version", [("I", 232)]),
+                        _FBXNode(
+                            "Properties70",
+                            children=[
+                                _prop70(
+                                    "Lcl Translation", "Lcl Translation", "", "A",
+                                    ("D", float(cam_trans[0, 0])),
+                                    ("D", float(cam_trans[0, 1])),
+                                    ("D", float(cam_trans[0, 2])),
+                                ),
+                                _prop70(
+                                    "Lcl Rotation", "Lcl Rotation", "", "A",
+                                    ("D", float(cam_eulers[0, 0])),
+                                    ("D", float(cam_eulers[0, 1])),
+                                    ("D", float(cam_eulers[0, 2])),
+                                ),
+                                _prop70("Lcl Scaling", "Lcl Scaling", "", "A", ("D", 1.0), ("D", 1.0), ("D", 1.0)),
+                            ],
+                        ),
+                        _FBXNode("Shading", [("C", True)]),
+                        _FBXNode("Culling", [("S", "CullingOff")]),
+                    ],
+                )
+            )
+            connections.append(_FBXNode("C", [("S", "OO"), ("L", cam_attr_id), ("L", cam_model_id)]))
+            connections.append(_FBXNode("C", [("S", "OO"), ("L", cam_model_id), ("L", 0)]))
+            _add_anim_vec3(cam_model_id, "Lcl Translation", "T", cam_trans)
+            _add_anim_vec3(cam_model_id, "Lcl Rotation", "R", cam_eulers)
+
     # Count object types for Definitions
     type_counts: dict[str, int] = {}
     for obj in objects:
         type_counts[obj.name] = type_counts.get(obj.name, 0) + 1
 
-    header_ext = _FBXNode(
-        "FBXHeaderExtension",
-        children=[
-            _FBXNode("FBXHeaderVersion", [("I", 1003)]),
-            _FBXNode("FBXVersion", [("I", _FBX_VERSION)]),
-            _FBXNode("Creator", [("S", "Airtestry 3D Art AI Studio")]),
-        ],
-    )
+    preamble = _build_maya_preamble(active_take=take_name)
     global_settings = _FBXNode(
         "GlobalSettings",
         children=[
@@ -776,15 +990,36 @@ def export_skeleton_to_fbx(
         _FBXNode("ObjectType", [("S", "GlobalSettings")], [_FBXNode("Count", [("I", 1)])]),
     ]
     for tname, cnt in type_counts.items():
-        def_children.append(_FBXNode("ObjectType", [("S", tname)], [_FBXNode("Count", [("I", cnt)])]))
+        ot_kids = [_FBXNode("Count", [("I", cnt)])]
+        if tname == "Model":
+            ot_kids.append(_fbx_node_property_template())
+        def_children.append(_FBXNode("ObjectType", [("S", tname)], ot_kids))
+
+    takes_node = _FBXNode(
+        "Takes",
+        children=[
+            _FBXNode("Current", [("S", take_name)]),
+            _FBXNode(
+                "Take",
+                [("S", take_name)],
+                children=[
+                    _FBXNode("FileName", [("S", f"{take_name}.tak")]),
+                    _FBXNode("LocalTime", [("L", 0), ("L", stop_time)]),
+                    _FBXNode("ReferenceTime", [("L", 0), ("L", stop_time)]),
+                ],
+            ),
+        ],
+    )
 
     fbx_bytes = _serialize_fbx(
         [
-            header_ext,
+            *preamble[:4],
             global_settings,
+            *preamble[4:],
             _FBXNode("Definitions", children=def_children),
             _FBXNode("Objects", children=objects, force_block=True),
             _FBXNode("Connections", children=connections, force_block=True),
+            takes_node,
         ]
     )
     target.write_bytes(fbx_bytes)

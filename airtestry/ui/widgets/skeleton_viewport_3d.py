@@ -197,6 +197,8 @@ class _SkeletonGLCanvas(QOpenGLWidget):
             "Enter a motion prompt and click Generate Animation.\n"
             "Left-drag to orbit • Right/Middle-drag to pan • Scroll to zoom"
         )
+        self._camera_track = None
+        self._use_recorded_camera: bool = False
 
     @property
     def has_motion(self) -> bool:
@@ -280,6 +282,16 @@ class _SkeletonGLCanvas(QOpenGLWidget):
 
     def set_show_foot_indicators(self, show: bool) -> None:
         self._show_foot_indicators = bool(show)
+        self.update()
+
+    def set_camera_track(self, camera_track) -> None:
+        self._camera_track = camera_track
+        if camera_track is None:
+            self._use_recorded_camera = False
+        self.update()
+
+    def set_use_recorded_camera(self, enabled: bool) -> None:
+        self._use_recorded_camera = bool(enabled) and (self._camera_track is not None)
         self.update()
 
     def set_display_mode(self, mode: str) -> None:
@@ -659,12 +671,25 @@ class _SkeletonGLCanvas(QOpenGLWidget):
 
         w = max(1, self.width())
         h = max(1, self.height())
-        proj = _perspective(45.0, w / h, 0.05, 100.0)
-        view = _look_at(
-            self._camera_eye(),
-            self._target,
-            np.array([0.0, 1.0, 0.0], dtype=np.float32),
-        )
+        if self._use_recorded_camera and self._camera_track is not None and self.has_motion:
+            fi = min(self._current_frame, len(self._camera_track.positions) - 1)
+            eye = self._camera_track.positions[fi].astype(np.float32).copy()
+            eye[0] -= self._xz_shift[0]
+            eye[1] -= self._y_shift
+            eye[2] -= self._xz_shift[1]
+            R = self._camera_track.rotations[fi].astype(np.float32)
+            fwd = R[:, 2]
+            up = -R[:, 1]
+            fov_y = float(getattr(self._camera_track, "fov_y_deg", 45.0))
+            proj = _perspective(fov_y, w / h, 0.05, 100.0)
+            view = _look_at(eye, eye + fwd, up)
+        else:
+            proj = _perspective(45.0, w / h, 0.05, 100.0)
+            view = _look_at(
+                self._camera_eye(),
+                self._target,
+                np.array([0.0, 1.0, 0.0], dtype=np.float32),
+            )
 
         GL.glMatrixMode(GL.GL_PROJECTION)
         GL.glLoadMatrixf(proj.T)
@@ -686,6 +711,36 @@ class _SkeletonGLCanvas(QOpenGLWidget):
             r = self._joints[f_idx, 0]
             GL.glVertex3f(float(r[0]), 0.01, float(r[2]))
         GL.glEnd()
+
+        # Draw subtle recorded camera frustum gizmo in orbit view
+        if not self._use_recorded_camera and self._camera_track is not None:
+            fi = min(self._current_frame, len(self._camera_track.positions) - 1)
+            c_eye = self._camera_track.positions[fi].astype(np.float32).copy()
+            c_eye[0] -= self._xz_shift[0]
+            c_eye[1] -= self._y_shift
+            c_eye[2] -= self._xz_shift[1]
+            R = self._camera_track.rotations[fi].astype(np.float32)
+            c_right = R[:, 0]
+            c_up = -R[:, 1]
+            c_fwd = R[:, 2]
+            d = 0.28
+            hw = 0.14
+            hh = 0.09
+            fc = c_eye + c_fwd * d
+            c0 = fc - c_right * hw - c_up * hh
+            c1 = fc + c_right * hw - c_up * hh
+            c2 = fc + c_right * hw + c_up * hh
+            c3 = fc - c_right * hw + c_up * hh
+            GL.glLineWidth(1.6)
+            GL.glBegin(GL.GL_LINES)
+            GL.glColor4f(0.96, 0.75, 0.28, 0.85)
+            for corner in (c0, c1, c2, c3):
+                GL.glVertex3f(float(c_eye[0]), float(c_eye[1]), float(c_eye[2]))
+                GL.glVertex3f(float(corner[0]), float(corner[1]), float(corner[2]))
+            for a, b in ((c0, c1), (c1, c2), (c2, c3), (c3, c0)):
+                GL.glVertex3f(float(a[0]), float(a[1]), float(a[2]))
+                GL.glVertex3f(float(b[0]), float(b[1]), float(b[2]))
+            GL.glEnd()
 
         frame = self._joints[self._current_frame]
         l_locked = False
@@ -1104,6 +1159,12 @@ class SkeletonViewport3D(QFrame):
     def set_show_foot_indicators(self, show: bool) -> None:
         self.canvas.set_show_foot_indicators(show)
         self.contact_track.setVisible(bool(show and self.canvas._foot_contacts is not None))
+
+    def set_camera_track(self, camera_track) -> None:
+        self.canvas.set_camera_track(camera_track)
+
+    def set_use_recorded_camera(self, enabled: bool) -> None:
+        self.canvas.set_use_recorded_camera(enabled)
 
     def _update_frame_label(self, frame_idx: int) -> None:
         total = self.canvas.frame_count

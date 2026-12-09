@@ -188,6 +188,7 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
         self.model_dropdown = QComboBox(scroll_content)
         self.model_dropdown.setObjectName("modelDropdown")
         self.model_dropdown.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.model_dropdown.setToolTip("Select the 3D generation backend (TRELLIS.2 360° Asset, MoGe-2 Depth/Mesh, or Ubisoft CHORD PBR).")
         s_layout.addWidget(self.model_dropdown)
 
         self.model_status_label = QLabel("", scroll_content)
@@ -257,11 +258,13 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
         self.rembg_checkbox = QCheckBox("Auto-remove background (rembg)", self.trellis_options_widget)
         self.rembg_checkbox.setChecked(True)
         self.rembg_checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.rembg_checkbox.setToolTip("Automatically cuts out the subject from its background before 3D generation. Uncheck if your image is already a clean RGBA cutout.")
         t_layout.addWidget(self.rembg_checkbox)
 
         self.texture_checkbox = QCheckBox("Bake PBR textures (GLB)", self.trellis_options_widget)
         self.texture_checkbox.setChecked(True)
         self.texture_checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.texture_checkbox.setToolTip("Bakes Base Color, Roughness, and Metallic PBR textures onto the mesh. Uncheck for fast geometry-only clay output.")
         t_layout.addWidget(self.texture_checkbox)
 
         self.ultratex_checkbox = QCheckBox("Enhance Texture with UltraTex (2K PBR)", self.trellis_options_widget)
@@ -280,18 +283,22 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
         self.trellis_mesh_mode_dropdown = QComboBox(self.trellis_options_widget)
         self.trellis_mesh_mode_dropdown.setCursor(Qt.CursorShape.PointingHandCursor)
         self.trellis_mesh_mode_dropdown.addItem(
+            "Watertight + Visibility Cull (No Inner Wall)", userData="watertight_cull"
+        )
+        self.trellis_mesh_mode_dropdown.addItem(
             "Watertight (Dual Contouring)", userData="watertight"
         )
         self.trellis_mesh_mode_dropdown.addItem(
-            "Single-Wall Exterior (No Remesh)", userData="single_wall"
+            "Single-Wall Exterior (remesh=False + Hole Fill)", userData="single_wall"
         )
         self.trellis_mesh_mode_dropdown.addItem(
-            "Watertight + Interior/Pinhole Cull", userData="watertight_cull"
+            "Raw Mesh (remesh=False, Untouched)", userData="raw_no_remesh"
         )
         self.trellis_mesh_mode_dropdown.setToolTip(
+            "Watertight + Visibility Cull (Default): DC + GPU Fibonacci-sphere ray-cast to strip welded inner walls & seal pinholes.\n"
             "Watertight: hole-free Dual Contouring (strips disconnected inner shells).\n"
-            "Single-Wall Exterior: direct FDG surface with hole-fill (no double walls).\n"
-            "Watertight + Interior/Pinhole Cull: adds 3D exterior flood-fill to strip fused inner walls."
+            "Single-Wall Exterior: remesh=False direct FDG surface with pinhole fill (no double walls).\n"
+            "Raw Mesh: pure remesh=False with no remeshing or hole-fill hooks (fastest, untouched)."
         )
         t_layout.addWidget(self.trellis_mesh_mode_dropdown)
 
@@ -301,24 +308,26 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
         cull_res_layout.setContentsMargins(0, 0, 0, 0)
         cull_res_layout.setSpacing(6)
 
-        cull_res_label = QLabel("CULL GRID RESOLUTION", self.trellis_cull_res_widget)
+        cull_res_label = QLabel("VISIBILITY RAYS", self.trellis_cull_res_widget)
         cull_res_label.setObjectName("sectionLabel")
         cull_res_layout.addWidget(cull_res_label)
 
         self.trellis_cull_res_dropdown = QComboBox(self.trellis_cull_res_widget)
         self.trellis_cull_res_dropdown.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.trellis_cull_res_dropdown.addItem("128³ (Fast)", userData=128)
-        self.trellis_cull_res_dropdown.addItem("160³ (Balanced)", userData=160)
-        self.trellis_cull_res_dropdown.addItem("224³ (Fine — preserves crevices)", userData=224)
-        self.trellis_cull_res_dropdown.addItem("256³ (Ultra Fine)", userData=256)
-        self.trellis_cull_res_dropdown.setCurrentIndex(1)  # 160^3 default
+        self.trellis_cull_res_dropdown.addItem("26 Rays (Fast)", userData=26)
+        self.trellis_cull_res_dropdown.addItem("48 Rays (Balanced)", userData=48)
+        self.trellis_cull_res_dropdown.addItem("64 Rays (Fine — deep crevices)", userData=64)
+        self.trellis_cull_res_dropdown.addItem("96 Rays (Ultra Fine)", userData=96)
+        self.trellis_cull_res_dropdown.setCurrentIndex(1)  # 48 rays default
         self.trellis_cull_res_dropdown.setToolTip(
-            "Voxel grid resolution for the exterior flood-fill interior cull. "
-            "Higher values (224³ / 256³) preserve narrow exterior crevices better but take longer."
+            "GPU ray-cast directions per triangle to detect buried inner-shell faces. "
+            "Higher ray counts preserve deep crevices (armpits, folds) while stripping welded inner walls."
         )
         cull_res_layout.addWidget(self.trellis_cull_res_dropdown)
 
-        self.trellis_cull_res_widget.hide()
+        self.trellis_cull_res_widget.setVisible(
+            self.trellis_mesh_mode_dropdown.currentData() == "watertight_cull"
+        )
         t_layout.addWidget(self.trellis_cull_res_widget)
 
         self.trellis_mesh_mode_dropdown.currentIndexChanged.connect(
@@ -336,6 +345,7 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
         for text, size in TEXTURE_SIZES:
             self.texture_size_dropdown.addItem(text, userData=size)
         self.texture_size_dropdown.setCurrentIndex(1)  # 1024 px default
+        self.texture_size_dropdown.setToolTip("Resolution of the baked PBR texture atlas (Base Color & Metallic-Roughness). Higher resolutions give sharper textures.")
         t_layout.addWidget(self.texture_size_dropdown)
 
         decim_label = QLabel("MESH DECIMATION", self.trellis_options_widget)
@@ -347,6 +357,7 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
         for text, tris in DECIMATION_PRESETS:
             self.decimation_dropdown.addItem(text, userData=tris)
         self.decimation_dropdown.setCurrentIndex(2)  # 50k tris default
+        self.decimation_dropdown.setToolTip("Target triangle count after TRELLIS.2 mesh extraction. Lower counts are lighter; higher counts preserve finer sculpted detail.")
         t_layout.addWidget(self.decimation_dropdown)
 
         s_layout.addWidget(self.trellis_options_widget)
@@ -585,6 +596,7 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
         for text, res in PBR_MAP_RESOLUTIONS:
             self.pbr_res_dropdown.addItem(text, userData=res)
         self.pbr_res_dropdown.setCurrentIndex(2)  # 1024x1024 native default
+        self.pbr_res_dropdown.setToolTip("Output pixel resolution for all generated CHORD PBR maps (Base Color, Normal, Roughness, Metalness, Height).")
         c_layout.addWidget(self.pbr_res_dropdown)
 
         pbr_view_label = QLabel("INSPECT MAP", self.chord_options_widget)
@@ -1118,7 +1130,7 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
             decimation_target=decimation_target,
             use_ultratex=self.texture_checkbox.isChecked() and self.ultratex_checkbox.isChecked(),
             trellis_mesh_mode=str(self.trellis_mesh_mode_dropdown.currentData() or "watertight"),
-            trellis_cull_grid_res=int(self.trellis_cull_res_dropdown.currentData() or 160),
+            trellis_cull_grid_res=int(self.trellis_cull_res_dropdown.currentData() or 48),
             pbr_preview_shape=self._pbr_preview_shape,
             pbr_resolution=pbr_resolution,
         )
@@ -1275,12 +1287,12 @@ class ThreeDGenWorkspaceTab(BaseWorkspaceTab):
             return
         OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        default_path = OUTPUTS_DIR / f"airtestry_3d_{timestamp}.glb"
+        default_path = OUTPUTS_DIR / f"airtestry_3d_{timestamp}.fbx"
         selected, _ = QFileDialog.getSaveFileName(
             self,
             "Export 3D Mesh",
             str(default_path),
-            "glTF Binary (*.glb);;Autodesk FBX + Textures (*.fbx);;Wavefront OBJ (*.obj);;Stanford PLY (*.ply)",
+            "Autodesk FBX + Textures (*.fbx);;glTF Binary (*.glb);;Wavefront OBJ (*.obj);;Stanford PLY (*.ply)",
         )
         if not selected:
             return

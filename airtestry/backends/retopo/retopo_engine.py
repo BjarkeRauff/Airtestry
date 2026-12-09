@@ -131,8 +131,105 @@ def _extract_pbr_maps_from_trimesh(mesh) -> dict[str, Image.Image]:
     return maps
 
 
+def _load_fbx_mesh_info(mesh_path: Path) -> SourceMeshInfo:
+    """Load a Binary/ASCII .fbx mesh via PyMeshLab, including UVs and sidecar PBR maps."""
+    import pymeshlab
+
+    ms = pymeshlab.MeshSet()
+    ms.load_new_mesh(str(mesh_path))
+    if ms.mesh_number() == 0:
+        raise ValueError(f"No mesh geometry found in {mesh_path.name}.")
+    if ms.mesh_number() > 1:
+        try:
+            ms.generate_by_merging_visible_meshes()
+        except Exception:  # noqa: BLE001
+            pass
+
+    m = ms.current_mesh()
+    verts = np.asarray(m.vertex_matrix(), dtype=np.float32)
+    faces = np.asarray(m.face_matrix(), dtype=np.uint32)
+    if len(verts) == 0 or len(faces) == 0:
+        raise ValueError(f"FBX mesh {mesh_path.name} is empty.")
+
+    try:
+        nrm = np.asarray(m.vertex_normal_matrix(), dtype=np.float32)
+        has_valid_nrm = (
+            nrm.ndim == 2
+            and len(nrm) == len(verts)
+            and bool(np.isfinite(nrm).all())
+            and float(np.linalg.norm(nrm, axis=-1).mean()) > 1e-3
+        )
+        normals = nrm if has_valid_nrm else _compute_vertex_normals(verts, faces)
+    except Exception:  # noqa: BLE001
+        normals = _compute_vertex_normals(verts, faces)
+
+    uvs: np.ndarray | None = None
+    try:
+        if m.has_vertex_tex_coord():
+            uv_arr = np.asarray(m.vertex_tex_coord_matrix(), dtype=np.float32)
+            if uv_arr.ndim == 2 and len(uv_arr) == len(verts) and uv_arr.shape[1] >= 2:
+                uvs = uv_arr[:, :2].copy()
+        elif m.has_wedge_tex_coord():
+            w_uv = np.asarray(m.wedge_tex_coord_matrix(), dtype=np.float32)
+            if w_uv.ndim == 2 and len(w_uv) == len(faces) * 3 and w_uv.shape[1] >= 2:
+                uv_per_v = np.zeros((len(verts), 2), dtype=np.float32)
+                uv_per_v[faces.reshape(-1)] = w_uv[:, :2]
+                uvs = uv_per_v
+    except Exception:  # noqa: BLE001
+        uvs = None
+
+    vcols: np.ndarray | None = None
+    try:
+        if m.has_vertex_color():
+            vc = np.asarray(m.vertex_color_matrix(), dtype=np.float32)
+            if vc.ndim == 2 and len(vc) == len(verts) and vc.shape[1] >= 3:
+                if vc.max() > 1.5:
+                    vc = vc / 255.0
+                vcols = np.clip(vc[:, :3], 0.0, 1.0)
+    except Exception:  # noqa: BLE001
+        vcols = None
+
+    # Auto-load sidecar PBR textures next to the .fbx (e.g. <stem>_basecolor.png)
+    pbr_maps: dict[str, Image.Image] = {}
+    stem = mesh_path.stem
+    parent = mesh_path.parent
+    sidecar_candidates = (
+        ("base_color", ("basecolor", "albedo", "diffuse", "color"), "RGB"),
+        ("normal", ("normal", "norm"), "RGB"),
+        ("roughness", ("roughness", "rough"), "L"),
+        ("metallic", ("metalness", "metallic", "metal"), "L"),
+    )
+    for map_key, suffixes, mode in sidecar_candidates:
+        for suf in suffixes:
+            for ext in (".png", ".jpg", ".jpeg", ".tga"):
+                cand = parent / f"{stem}_{suf}{ext}"
+                if cand.is_file():
+                    try:
+                        with Image.open(cand) as img:
+                            pbr_maps[map_key] = img.convert(mode)
+                        break
+                    except Exception:  # noqa: BLE001
+                        pass
+            if map_key in pbr_maps:
+                break
+
+    return SourceMeshInfo(
+        path=Path(mesh_path),
+        vertices=verts,
+        faces=faces,
+        normals=normals,
+        uvs=uvs,
+        vertex_colors=vcols,
+        pbr_maps=pbr_maps,
+    )
+
+
 def load_source_mesh_info(mesh_path: Path) -> SourceMeshInfo:
-    """Load any supported 3D mesh (.glb/.gltf/.obj/.ply/.stl) and its PBR maps."""
+    """Load any supported 3D mesh (.fbx/.glb/.gltf/.obj/.ply/.stl) and its PBR maps."""
+    mesh_path = Path(mesh_path)
+    if mesh_path.suffix.lower() == ".fbx":
+        return _load_fbx_mesh_info(mesh_path)
+
     import trimesh
 
     loaded = trimesh.load(str(mesh_path), process=False)

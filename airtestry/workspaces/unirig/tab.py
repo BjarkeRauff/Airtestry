@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from airtestry.backends.retopo.retopo_engine import SourceMeshInfo, load_source_mesh_info
 from airtestry.backends.rigging import RigRequest, RigResult, UniRigModel
+from airtestry.backends.rigging.unirig import postprocess_skin_weights
 from airtestry.backends.rigging.humanoid_retarget import (
     HumanoidMapping,
     IdleMotionClip,
@@ -189,7 +191,7 @@ class UniRigWorkspaceTab(BaseWorkspaceTab):
         self.source_name_lbl.setWordWrap(True)
         c_layout.addWidget(self.source_name_lbl)
 
-        self.source_meta_lbl = QLabel("Supports .glb, .gltf, .obj, .ply, .stl", self.source_card)
+        self.source_meta_lbl = QLabel("Supports .fbx, .glb, .gltf, .obj, .ply, .stl", self.source_card)
         self.source_meta_lbl.setObjectName("panelSubtitle")
         self.source_meta_lbl.setWordWrap(True)
         c_layout.addWidget(self.source_meta_lbl)
@@ -211,6 +213,9 @@ class UniRigWorkspaceTab(BaseWorkspaceTab):
         self.beam_dropdown.addItem("Fast (4 beams)", userData=4)
         self.beam_dropdown.addItem("Balanced (8 beams)", userData=8)
         self.beam_dropdown.addItem("High Quality (15 beams)", userData=15)
+        self.beam_dropdown.setToolTip(
+            "Beam search width for skeleton prediction. Higher beams explore more bone placements for cleaner symmetry and joints."
+        )
         s_layout.addWidget(self.beam_dropdown)
 
         seed_row = QHBoxLayout()
@@ -222,6 +227,9 @@ class UniRigWorkspaceTab(BaseWorkspaceTab):
         self.seed_spin = QSpinBox(sc)
         self.seed_spin.setRange(0, 999999)
         self.seed_spin.setValue(42)
+        self.seed_spin.setToolTip(
+            "Random seed for surface sampling and skeleton generation. Change to try an alternate skeleton layout."
+        )
         seed_row.addWidget(self.seed_spin)
         s_layout.addLayout(seed_row)
 
@@ -231,6 +239,93 @@ class UniRigWorkspaceTab(BaseWorkspaceTab):
             "Runs UniRig's PTv3 skinning network to compute per-vertex bone weights."
         )
         s_layout.addWidget(self.skinning_cb)
+
+        # Skinning quality & cleanup controls
+        skin_lbl = QLabel("SKINNING QUALITY & CLEANUP", sc)
+        skin_lbl.setObjectName("sectionLabel")
+        s_layout.addWidget(skin_lbl)
+
+        sample_row = QHBoxLayout()
+        sample_row.setContentsMargins(0, 0, 0, 0)
+        sample_lbl = QLabel("Sample Verts", sc)
+        sample_lbl.setObjectName("panelSubtitle")
+        sample_row.addWidget(sample_lbl)
+        sample_row.addStretch()
+        self.skin_samples_dropdown = QComboBox(sc)
+        self.skin_samples_dropdown.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.skin_samples_dropdown.addItem("8K (8 GB VRAM)", userData=8192)
+        self.skin_samples_dropdown.addItem("16K (Detailed)", userData=16384)
+        self.skin_samples_dropdown.addItem("32K (High Res)", userData=32768)
+        self.skin_samples_dropdown.addItem("Full Mesh", userData=0)
+        self.skin_samples_dropdown.setToolTip(
+            "Max vertices fed to the skinning network (rest are transferred via smooth distance-weighted kNN). "
+            "Higher counts improve finger/face separation on high-VRAM GPUs."
+        )
+        sample_row.addWidget(self.skin_samples_dropdown)
+        s_layout.addLayout(sample_row)
+
+        smooth_hdr = QHBoxLayout()
+        smooth_hdr.setContentsMargins(0, 0, 0, 0)
+        smooth_lbl = QLabel("Weight Smoothing", sc)
+        smooth_lbl.setObjectName("panelSubtitle")
+        smooth_hdr.addWidget(smooth_lbl)
+        smooth_hdr.addStretch()
+        self.skin_smooth_val = QLabel("2 passes", sc)
+        self.skin_smooth_val.setObjectName("panelSubtitle")
+        smooth_hdr.addWidget(self.skin_smooth_val)
+        s_layout.addLayout(smooth_hdr)
+
+        self.skin_smooth_slider = QSlider(Qt.Orientation.Horizontal, sc)
+        self.skin_smooth_slider.setRange(0, 6)
+        self.skin_smooth_slider.setValue(2)
+        self.skin_smooth_slider.setToolTip(
+            "Laplacian smoothing passes across mesh edges to blend spiky vertex weights at joints (0 = raw neural weights)."
+        )
+        s_layout.addWidget(self.skin_smooth_slider)
+
+        inf_row = QHBoxLayout()
+        inf_row.setContentsMargins(0, 0, 0, 0)
+        inf_lbl = QLabel("Max Influences", sc)
+        inf_lbl.setObjectName("panelSubtitle")
+        inf_row.addWidget(inf_lbl)
+        inf_row.addStretch()
+        self.skin_max_inf_dropdown = QComboBox(sc)
+        self.skin_max_inf_dropdown.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.skin_max_inf_dropdown.addItem("4 Bones (Game / glTF)", userData=4)
+        self.skin_max_inf_dropdown.addItem("6 Bones", userData=6)
+        self.skin_max_inf_dropdown.addItem("8 Bones (DCC)", userData=8)
+        self.skin_max_inf_dropdown.addItem("Unlimited", userData=0)
+        self.skin_max_inf_dropdown.setToolTip(
+            "Maximum number of bones allowed to influence a single vertex. 4 matches glTF/Unreal/Unity real-time skinning."
+        )
+        inf_row.addWidget(self.skin_max_inf_dropdown)
+        s_layout.addLayout(inf_row)
+
+        prune_row = QHBoxLayout()
+        prune_row.setContentsMargins(0, 0, 0, 0)
+        prune_lbl = QLabel("Prune Threshold", sc)
+        prune_lbl.setObjectName("panelSubtitle")
+        prune_row.addWidget(prune_lbl)
+        prune_row.addStretch()
+        self.skin_prune_spin = QDoubleSpinBox(sc)
+        self.skin_prune_spin.setRange(0.0, 0.10)
+        self.skin_prune_spin.setSingleStep(0.01)
+        self.skin_prune_spin.setDecimals(2)
+        self.skin_prune_spin.setValue(0.02)
+        self.skin_prune_spin.setToolTip(
+            "Zeroes out tiny stray bone weights below this threshold before re-normalizing, preventing unintended limb pulling."
+        )
+        prune_row.addWidget(self.skin_prune_spin)
+        s_layout.addLayout(prune_row)
+
+        self.reapply_skin_btn = QPushButton("Apply Skinning Cleanup", sc)
+        self.reapply_skin_btn.setProperty("variant", "secondary")
+        self.reapply_skin_btn.setEnabled(False)
+        self.reapply_skin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reapply_skin_btn.setToolTip(
+            "Instantly re-applies Weight Smoothing, Max Influences, and Prune Threshold on CPU without re-running UniRig."
+        )
+        s_layout.addWidget(self.reapply_skin_btn)
 
         # Live Test Pose verification slider
         pose_header = QHBoxLayout()
@@ -341,6 +436,10 @@ class UniRigWorkspaceTab(BaseWorkspaceTab):
         )
         self.test_pose_slider.valueChanged.connect(self._on_test_pose_changed)
         self.idle_animate_btn.toggled.connect(self._on_idle_toggled)
+        self.skin_smooth_slider.valueChanged.connect(
+            lambda v: self.skin_smooth_val.setText(f"{v} pass" if v == 1 else f"{v} passes")
+        )
+        self.reapply_skin_btn.clicked.connect(self._on_reapply_skin_cleanup)
 
     def _update_model_status_hint(self) -> None:
         self._model_ready = self._model.is_downloaded()
@@ -378,7 +477,7 @@ class UniRigWorkspaceTab(BaseWorkspaceTab):
             self,
             "Import 3D Character for UniRig",
             "",
-            "3D Meshes (*.glb *.gltf *.obj *.ply *.stl);;All Files (*.*)",
+            "3D Meshes (*.fbx *.glb *.gltf *.obj *.ply *.stl);;All Files (*.*)",
         )
         if file_path:
             self._load_character(Path(file_path))
@@ -399,6 +498,7 @@ class UniRigWorkspaceTab(BaseWorkspaceTab):
         self.rig_btn.setEnabled(getattr(self, "_model_ready", self._model.is_downloaded()))
         self.export_glb_btn.setEnabled(False)
         self.export_fbx_btn.setEnabled(False)
+        self.reapply_skin_btn.setEnabled(False)
         self.test_pose_slider.setEnabled(False)
         self.test_pose_slider.setValue(0)
 
@@ -472,6 +572,10 @@ class UniRigWorkspaceTab(BaseWorkspaceTab):
             num_beams=int(self.beam_dropdown.currentData() or 4),
             predict_skinning=self.skinning_cb.isChecked(),
             seed=self.seed_spin.value(),
+            skin_sample_verts=int(self.skin_samples_dropdown.currentData() or 0),
+            skin_smooth_passes=int(self.skin_smooth_slider.value()),
+            skin_max_influences=int(self.skin_max_inf_dropdown.currentData() or 0),
+            skin_prune_threshold=float(self.skin_prune_spin.value()),
         )
 
         self._set_busy(True)
@@ -501,6 +605,7 @@ class UniRigWorkspaceTab(BaseWorkspaceTab):
         self._stop_idle_animation()
         self.export_glb_btn.setEnabled(True)
         self.export_fbx_btn.setEnabled(True)
+        self.reapply_skin_btn.setEnabled(result.raw_skin_weights is not None)
         self.test_pose_slider.setValue(0)
         self.test_pose_slider.setEnabled(True)
 
@@ -533,6 +638,33 @@ class UniRigWorkspaceTab(BaseWorkspaceTab):
         )
         self._set_status(
             f"UniRig complete ({len(result.joints)} bones in {result.elapsed_sec:.1f}s)"
+        )
+
+    def _on_reapply_skin_cleanup(self) -> None:
+        if self._last_result is None or self._last_result.raw_skin_weights is None:
+            return
+        cleaned = postprocess_skin_weights(
+            weights=self._last_result.raw_skin_weights,
+            faces=self._last_result.faces,
+            smooth_passes=int(self.skin_smooth_slider.value()),
+            max_influences=int(self.skin_max_inf_dropdown.currentData() or 0),
+            prune_threshold=float(self.skin_prune_spin.value()),
+        )
+        self._last_result.skin_weights = cleaned
+        self.rig_viewport.set_rigged_mesh(
+            vertices=self._last_result.vertices,
+            normals=self._last_result.normals,
+            faces=self._last_result.faces,
+            joints=self._last_result.joints,
+            parents=self._last_result.parents,
+            skin_weights=cleaned,
+        )
+        if self.test_pose_slider.value() != 0:
+            self._on_test_pose_changed(self.test_pose_slider.value())
+        self._set_status(
+            f"Applied skinning cleanup (smooth={self.skin_smooth_slider.value()}, "
+            f"max_inf={self.skin_max_inf_dropdown.currentData() or 'all'}, "
+            f"prune={self.skin_prune_spin.value():.2f})"
         )
 
     def _stop_idle_animation(self) -> None:
@@ -668,7 +800,7 @@ class UniRigWorkspaceTab(BaseWorkspaceTab):
             parents_list = [int(p) for p in res.parents]
             export_skeleton_to_fbx(
                 output_path=Path(out_path),
-                joints_xyz=joints_1f,
+                joints=joints_1f,
                 parents=parents_list,
                 joint_names=res.joint_names,
                 fps=30.0,

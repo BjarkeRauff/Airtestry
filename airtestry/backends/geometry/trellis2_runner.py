@@ -21,7 +21,8 @@ sys.path = [
 ]
 
 os.environ.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")
-os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+if sys.platform != "win32":
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("ATTN_BACKEND", "sdpa")
 os.environ.setdefault("SPARSE_ATTN_BACKEND", "xformers")
 os.environ["TRELLIS_NO_REMBG"] = "1"
@@ -156,15 +157,18 @@ def main() -> int:
     parser.add_argument("--no-texture", action="store_true", help="Skip PBR texture baking (geometry only)")
     parser.add_argument(
         "--mesh-mode",
-        default="watertight",
-        choices=["watertight", "single_wall", "watertight_cull"],
-        help="Mesh extraction mode: watertight (DC), single_wall (no remesh), or watertight_cull (DC + flood-fill)",
+        default="watertight_cull",
+        choices=["watertight", "watertight_cull", "single_wall", "raw_no_remesh"],
+        help=(
+            "Mesh extraction mode: watertight (DC), watertight_cull (DC + GPU visibility cull), "
+            "single_wall (remesh=False + hole-fill), or raw_no_remesh (pure remesh=False, untouched)"
+        ),
     )
     parser.add_argument(
         "--cull-grid-res",
         type=int,
-        default=160,
-        help="Voxel grid resolution for watertight_cull exterior flood-fill (e.g. 128, 160, 224, 256)",
+        default=48,
+        help="Number of Fibonacci-sphere GPU visibility rays for watertight_cull (e.g. 26, 48, 64, 96)",
     )
     parser.add_argument("--texture-size", type=int, default=1024)
     parser.add_argument("--decimation-target", type=int, default=200_000)
@@ -178,6 +182,14 @@ def main() -> int:
     import o_voxel
     from trellis2.pipelines import Trellis2ImageTo3DPipeline
 
+    # Apply the user's configured VRAM cap (from Settings -> GPU / VRAM Limit)
+    try:
+        _vram_pct = int(os.environ.get("AIRTESTRY_VRAM_LIMIT_PCT", "100"))
+        if torch.cuda.is_available() and 50 <= _vram_pct < 100:
+            torch.cuda.set_per_process_memory_fraction(_vram_pct / 100.0, 0)
+    except Exception:  # noqa: BLE001
+        pass
+
     # Guard against xformers dispatching Hopper (sm_90) flash3 kernels on Blackwell (sm_120)
     if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 10:
         try:
@@ -188,12 +200,16 @@ def main() -> int:
         except Exception:  # noqa: BLE001
             pass
 
-    # Fallback for Windows flex_gemm wheel that omits flex_gemm.kernels.triton
+    # Fallback for Windows flex_gemm wheels (omit flex_gemm.kernels.triton) and Linux hosts
+    # without python3.x-dev / Python.h (where Triton's gcc JIT for cuda_utils.c fails).
     try:
+        import sysconfig
         import types
         import flex_gemm.kernels as _fg_kernels
 
-        if not hasattr(_fg_kernels, "triton"):
+        inc_dir = sysconfig.get_path("include") or ""
+        has_python_h = bool(inc_dir) and (Path(inc_dir) / "Python.h").is_file()
+        if (not hasattr(_fg_kernels, "triton")) or (not has_python_h):
             def _indice_weighed_sum_fwd(feats, indices, weight):
                 idx_i32 = (
                     indices.view(torch.int32)
@@ -202,20 +218,26 @@ def main() -> int:
                 )
                 valid = (idx_i32 >= 0) & (idx_i32 < feats.shape[0])
                 safe_idx = idx_i32.clamp(0, max(feats.shape[0] - 1, 0)).long()
-                w = (weight * valid.to(weight.dtype)).to(feats.dtype)
+                acc_dtype = torch.promote_types(feats.dtype, weight.dtype)
+                w = (weight * valid.to(weight.dtype)).to(acc_dtype)
                 m, _ = safe_idx.shape
                 c = feats.shape[1]
                 out = torch.zeros((m, c), device=feats.device, dtype=feats.dtype)
                 chunk = 262144
                 for start in range(0, m, chunk):
                     end = min(start + chunk, m)
-                    gathered = feats[safe_idx[start:end]]
-                    out[start:end] = (gathered * w[start:end].unsqueeze(-1)).sum(dim=1)
+                    gathered = feats[safe_idx[start:end]].to(acc_dtype)
+                    out[start:end] = (
+                        (gathered * w[start:end].unsqueeze(-1)).sum(dim=1).to(feats.dtype)
+                    )
                 return out
 
-            _fg_kernels.triton = types.SimpleNamespace(
-                indice_weighed_sum_fwd=_indice_weighed_sum_fwd
-            )
+            if hasattr(_fg_kernels, "triton"):
+                _fg_kernels.triton.indice_weighed_sum_fwd = _indice_weighed_sum_fwd
+            else:
+                _fg_kernels.triton = types.SimpleNamespace(
+                    indice_weighed_sum_fwd=_indice_weighed_sum_fwd
+                )
     except Exception:  # noqa: BLE001
         pass
 
@@ -269,6 +291,14 @@ def main() -> int:
         )
         mesh = outputs[0]
 
+        # Free diffusion pipeline & outputs before heavy Dual Contouring / UV / texture baking
+        del outputs, pipeline
+        import gc
+
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
         # Ensure mesh stays within rasterizer triangle limit
         if hasattr(mesh, "simplify"):
             mesh.simplify(16777216)
@@ -298,7 +328,8 @@ def main() -> int:
                 pass
 
         # Seal raw FDG pinholes first so Dual Contouring separates outer & inner shells
-        _safe_fill_raw_mesh(mesh, max_hole_perimeter=0.5)
+        if args.mesh_mode != "raw_no_remesh":
+            _safe_fill_raw_mesh(mesh, max_hole_perimeter=0.5)
 
         if args.no_texture:
             emit_status(f"Decimating ({args.decimation_target:,} tris) & exporting GLB...")
@@ -327,6 +358,21 @@ def main() -> int:
             _orig_unify = cumesh.CuMesh.unify_face_orientations
 
             def _dc_strip_neg_shells(*dc_args, **dc_kwargs):
+                # Cap Dual Contouring grid resolution to 512 so 1024/1536_cascade doesn't
+                # allocate 14+ GiB for 41M intermediate faces on stock upstream o_voxel wheels
+                # (512 still yields ~10M faces before decimation, and PBR textures still bake
+                # from the full-resolution attribute volume).
+                res = dc_kwargs.get("resolution")
+                if res is not None and int(res) > 512:
+                    old_res = float(res)
+                    new_res = 512
+                    band = float(dc_kwargs.get("band", 1.0))
+                    if "scale" in dc_kwargs and dc_kwargs["scale"] is not None:
+                        base_scale = float(dc_kwargs["scale"]) * (old_res / (old_res + 3.0 * band))
+                        dc_kwargs["scale"] = (new_res + 3.0 * band) / float(new_res) * base_scale
+                    dc_kwargs["resolution"] = new_res
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
                 rv, rf = _orig_dc(*dc_args, **dc_kwargs)
                 try:
                     cm = cumesh.CuMesh()
@@ -353,86 +399,8 @@ def main() -> int:
                     pass
                 return rv, rf
 
-            def _unify_and_cull_interior(cm_self, *u_args, **u_kwargs):
-                res = _orig_unify(cm_self, *u_args, **u_kwargs)
-                try:
-                    from scipy.ndimage import binary_fill_holes
-
-                    rv, rf = cm_self.read()
-                    if len(rf) == 0:
-                        return res
-                    grid_res = max(64, min(320, int(args.cull_grid_res)))
-                    bmin = rv.min(dim=0).values - 0.04
-                    bmax = rv.max(dim=0).values + 0.04
-                    extent = (bmax - bmin).max().clamp(min=1e-3)
-                    step = (extent / (grid_res - 2)).item()
-                    origin = 0.5 * (bmin + bmax) - 0.5 * extent
-
-                    bvh_dc = cumesh.cuBVH(rv, rf)
-                    lin = torch.linspace(
-                        0.0, float(extent.item()), grid_res, device=rv.device
-                    )
-                    gx, gy, gz = torch.meshgrid(lin, lin, lin, indexing="ij")
-                    pts = torch.stack([gx, gy, gz], dim=-1).reshape(-1, 3) + origin
-                    dists = torch.empty(pts.shape[0], device=rv.device, dtype=torch.float32)
-                    chunk = 1_500_000
-                    for i in range(0, pts.shape[0], chunk):
-                        dists[i : i + chunk] = bvh_dc.unsigned_distance(pts[i : i + chunk])[0]
-                    del pts, bvh_dc
-                    occ = (
-                        (dists <= (step * 1.25))
-                        .reshape(grid_res, grid_res, grid_res)
-                        .cpu()
-                        .numpy()
-                    )
-                    del dists
-                    solid = binary_fill_holes(occ)
-                    exterior_air = torch.from_numpy(~solid).to(rv.device)
-
-                    v0 = rv[rf[:, 0]]
-                    v1 = rv[rf[:, 1]]
-                    v2 = rv[rf[:, 2]]
-                    centroids = (v0 + v1 + v2) / 3.0
-                    fn = torch.linalg.cross(v1 - v0, v2 - v0, dim=-1)
-                    fn = fn / fn.norm(dim=-1, keepdim=True).clamp(min=1e-8)
-
-                    keep_faces = torch.zeros(len(rf), dtype=torch.bool, device=rv.device)
-                    for mult in (1.5, 2.5):
-                        probe = centroids + fn * (step * mult)
-                        idx = ((probe - origin) / extent * (grid_res - 1)).round().long()
-                        idx = idx.clamp(0, grid_res - 1)
-                        keep_faces |= exterior_air[idx[:, 0], idx[:, 1], idx[:, 2]]
-
-                    if 0 < int(keep_faces.sum()) < len(rf):
-                        rf_ext = rf[keep_faces]
-                        used_v, inv = torch.unique(rf_ext.reshape(-1), return_inverse=True)
-                        rv_clean = rv[used_v].contiguous()
-                        rf_clean = inv.reshape(-1, 3).to(torch.int32).contiguous()
-                        cm_self.init(rv_clean, rf_clean)
-                        # Seal any small seam rings left where the interior wall met a pinhole
-                        cm_self.get_edges()
-                        cm_self.get_boundary_info()
-                        if cm_self.num_boundaries > 0:
-                            cm_self.get_vertex_edge_adjacency()
-                            cm_self.get_vertex_boundary_adjacency()
-                            cm_self.get_manifold_boundary_adjacency()
-                            cm_self.read_manifold_boundary_adjacency()
-                            cm_self.get_boundary_connected_components()
-                            cm_self.get_boundary_loops()
-                            if cm_self.num_boundary_loops > 0:
-                                v_bak, f_bak = cm_self.read()
-                                cm_self.fill_holes(max_hole_perimeter=0.25)
-                                v_f, f_f = cm_self.read()
-                                valid_v = torch.isfinite(v_f).all(dim=-1) & (
-                                    v_f.abs().max(dim=-1).values < 5.0
-                                )
-                                if not bool(valid_v.all()):
-                                    cm_self.init(v_bak, f_bak)
-                except Exception:  # noqa: BLE001
-                    pass
-                return res
-
-            def _unify_with_hole_fill(cm_self, *u_args, **u_kwargs):
+            def _safe_fill_cumesh_holes(cm_self, max_hole_perimeter: float = 0.25) -> None:
+                """Safely close small boundary loops on a CuMesh, guarding against NaN/outliers."""
                 try:
                     for _ in range(2):
                         cm_self.get_edges()
@@ -448,7 +416,7 @@ def main() -> int:
                         if cm_self.num_boundary_loops == 0:
                             break
                         v_bak, f_bak = cm_self.read()
-                        cm_self.fill_holes(max_hole_perimeter=0.35)
+                        cm_self.fill_holes(max_hole_perimeter=max_hole_perimeter)
                         v_new, f_new = cm_self.read()
                         valid_v = torch.isfinite(v_new).all(dim=-1) & (
                             v_new.abs().max(dim=-1).values < 5.0
@@ -465,21 +433,80 @@ def main() -> int:
                                 break
                 except Exception:  # noqa: BLE001
                     pass
+
+            def _unify_and_cull_interior(cm_self, *u_args, **u_kwargs):
+                res = _orig_unify(cm_self, *u_args, **u_kwargs)
+                try:
+                    import math
+
+                    rv, rf = cm_self.read()
+                    if len(rf) == 0:
+                        return res
+
+                    # GPU Fibonacci-sphere visibility ray-cast (microsoft/TRELLIS.2#140):
+                    # Cast rays from every triangle center in all directions; faces with >= 1
+                    # escaping ray (f_hit < 0) are on the exterior -> keep. Buried inner-shell
+                    # faces are occluded in every direction -> delete (even when welded through
+                    # pinholes and regardless of face orientation).
+                    num_rays = max(16, min(128, int(args.cull_grid_res)))
+                    bvh_vis = cumesh.cuBVH(rv, rf)
+                    v0 = rv[rf[:, 0]]
+                    v1 = rv[rf[:, 1]]
+                    v2 = rv[rf[:, 2]]
+                    centers = (v0 + v1 + v2) / 3.0
+
+                    golden = math.pi * (3.0 - math.sqrt(5.0))
+                    dirs = []
+                    for i in range(num_rays):
+                        y = 1.0 - (i / float(num_rays - 1)) * 2.0
+                        r_xy = math.sqrt(max(0.0, 1.0 - y * y))
+                        th = golden * i
+                        dirs.append([math.cos(th) * r_xy, y, math.sin(th) * r_xy])
+                    dirs_t = torch.tensor(dirs, device=rv.device, dtype=torch.float32)
+
+                    eps = 1e-4
+                    escaped = torch.zeros(len(rf), dtype=torch.bool, device=rv.device)
+                    for d_vec in dirs_t:
+                        rem_idx = torch.nonzero(~escaped, as_tuple=False).reshape(-1)
+                        if len(rem_idx) == 0:
+                            break
+                        orig = centers[rem_idx] + d_vec * eps
+                        ray_d = d_vec.unsqueeze(0).expand(len(rem_idx), 3).contiguous()
+                        _, f_hit, _ = bvh_vis.ray_trace(orig, ray_d)
+                        escaped[rem_idx[f_hit < 0]] = True
+                    del bvh_vis, centers, dirs_t
+
+                    if 0 < int(escaped.sum()) < len(rf):
+                        rf_ext = rf[escaped]
+                        used_v, inv = torch.unique(rf_ext.reshape(-1), return_inverse=True)
+                        rv_clean = rv[used_v].contiguous()
+                        rf_clean = inv.reshape(-1, 3).to(torch.int32).contiguous()
+                        cm_self.init(rv_clean, rf_clean)
+                        cm_self.remove_small_connected_components(1e-5)
+                        # Seal tiny pinhole openings left where inner-wall bridges were stripped
+                        _safe_fill_cumesh_holes(cm_self, max_hole_perimeter=0.25)
+                        _orig_unify(cm_self)
+                except Exception:  # noqa: BLE001
+                    pass
+                return res
+
+            def _unify_with_hole_fill(cm_self, *u_args, **u_kwargs):
+                _safe_fill_cumesh_holes(cm_self, max_hole_perimeter=0.35)
                 return _orig_unify(cm_self, *u_args, **u_kwargs)
 
-            use_remesh = args.mesh_mode != "single_wall"
+            use_remesh = args.mesh_mode not in ("single_wall", "raw_no_remesh")
             if use_remesh:
                 cumesh.remeshing.remesh_narrow_band_dc = _dc_strip_neg_shells
                 if args.mesh_mode == "watertight_cull":
                     cumesh.CuMesh.unify_face_orientations = _unify_and_cull_interior
-            else:
+            elif args.mesh_mode == "single_wall":
                 cumesh.CuMesh.unify_face_orientations = _unify_with_hole_fill
 
             try:
                 glb_kwargs = dict(
                     vertices=mesh.vertices,
                     faces=mesh.faces,
-                    attr_volume=mesh.attrs,
+                    attr_volume=mesh.attrs.float() if mesh.attrs is not None else mesh.attrs,
                     coords=mesh.coords,
                     attr_layout=mesh.layout,
                     voxel_size=mesh.voxel_size,
@@ -513,5 +540,13 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception as exc:  # noqa: BLE001
-        emit_event("error", message=str(exc))
+        import traceback
+
+        tb_lines = traceback.format_exc().strip().splitlines()
+        location = next(
+            (line.strip() for line in reversed(tb_lines) if line.strip().startswith('File "')),
+            "",
+        )
+        msg = f"{exc}\n({location})" if location else str(exc)
+        emit_event("error", message=msg)
         raise

@@ -49,6 +49,18 @@ class MocapRequest:
 
 
 @dataclass(slots=True)
+class CameraTrack:
+    """Reconstructed per-frame 3D camera pose & lens intrinsics (+Y up world, meters)."""
+
+    positions: np.ndarray  # (T, 3) float32 world-space camera eye position (meters)
+    rotations: np.ndarray  # (T, 3, 3) float32 camera-to-world R_c2w (OpenCV cols: +X right, +Y down, +Z fwd)
+    fov_y_deg: float = 45.0
+    focal_length_mm: float = 35.0
+    image_width: int = 1920
+    image_height: int = 1080
+
+
+@dataclass(slots=True)
 class PersonMocapTrack:
     """Reconstructed 3D skeletal track for one actor in a multi-person capture."""
 
@@ -90,6 +102,7 @@ class MocapResult:
     bvh_path: Path | None = None
     npz_path: Path | None = None
     tracks: list[PersonMocapTrack] = field(default_factory=list)
+    camera: CameraTrack | None = None
     metadata: dict[str, object] = field(default_factory=dict)
 
     @property

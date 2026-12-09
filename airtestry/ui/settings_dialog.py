@@ -13,16 +13,21 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
 
 from airtestry.core.model_catalog import format_bytes
 from airtestry.core.settings import (
+    apply_vram_limit,
     cleanup_temp_files,
+    flush_vram,
     get_auto_clean_temp,
+    get_vram_limit_percent,
     scan_temp_files,
     set_auto_clean_temp,
+    set_vram_limit_percent,
 )
 
 
@@ -132,6 +137,51 @@ class WorkspaceSettingsDialog(QDialog):
         self._warn_lbl.setStyleSheet("color: #f87171; font-size: 12px;")
         self._warn_lbl.hide()
         root.addWidget(self._warn_lbl)
+
+        # GPU / VRAM budget section
+        vram_divider = QFrame(self)
+        vram_divider.setObjectName("panelDivider")
+        root.addWidget(vram_divider)
+
+        vram_hdr = QHBoxLayout()
+        vram_hdr.setContentsMargins(0, 0, 0, 0)
+        vram_title = QLabel("GPU / VRAM LIMIT BEFORE OFFLOAD", self)
+        vram_title.setObjectName("sectionLabel")
+        vram_hdr.addWidget(vram_title)
+        vram_hdr.addStretch()
+        self._vram_val_lbl = QLabel("", self)
+        self._vram_val_lbl.setObjectName("panelSubtitle")
+        vram_hdr.addWidget(self._vram_val_lbl)
+        root.addLayout(vram_hdr)
+
+        self._total_vram_gb = self._detect_total_vram_gb()
+        vram_row = QHBoxLayout()
+        vram_row.setContentsMargins(0, 0, 0, 0)
+        vram_row.setSpacing(10)
+
+        self._vram_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self._vram_slider.setRange(50, 100)
+        self._vram_slider.setSingleStep(5)
+        self._vram_slider.setPageStep(5)
+        self._vram_slider.setValue(get_vram_limit_percent())
+        self._vram_slider.setToolTip(
+            "Caps the maximum % of GPU VRAM PyTorch may reserve before reclaiming cache/offloading "
+            "(applied to both Airtestry and the TRELLIS.2 worker). Lower to 75–85% to prevent CUDA OOM "
+            "when sharing VRAM with desktop compositors or switching between Image Gen and TRELLIS.2."
+        )
+        self._vram_slider.valueChanged.connect(self._update_vram_readout)
+        vram_row.addWidget(self._vram_slider, stretch=1)
+
+        self._flush_vram_btn = QPushButton("Flush VRAM Now", self)
+        self._flush_vram_btn.setProperty("variant", "secondary")
+        self._flush_vram_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._flush_vram_btn.setToolTip(
+            "Immediately unload all cached workspace models and release reserved CUDA memory back to the GPU driver."
+        )
+        self._flush_vram_btn.clicked.connect(self._on_flush_vram_clicked)
+        vram_row.addWidget(self._flush_vram_btn)
+        root.addLayout(vram_row)
+        self._update_vram_readout(self._vram_slider.value())
 
         # Temporary files cleanup section
         divider = QFrame(self)
@@ -272,9 +322,43 @@ class WorkspaceSettingsDialog(QDialog):
                 f"✓ Cleaned {removed:,} file(s), freed {format_bytes(freed)}"
             )
 
+    @staticmethod
+    def _detect_total_vram_gb() -> float:
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                return float(torch.cuda.get_device_properties(0).total_memory) / (1024.0 ** 3)
+        except Exception:  # noqa: BLE001
+            pass
+        return 0.0
+
+    def _update_vram_readout(self, pct: int) -> None:
+        if pct >= 100:
+            if self._total_vram_gb > 0:
+                self._vram_val_lbl.setText(f"100% — Unlimited ({self._total_vram_gb:.1f} GB)")
+            else:
+                self._vram_val_lbl.setText("100% — Unlimited")
+        elif self._total_vram_gb > 0:
+            cap_gb = self._total_vram_gb * (pct / 100.0)
+            self._vram_val_lbl.setText(f"{pct}% (~{cap_gb:.1f} / {self._total_vram_gb:.1f} GB)")
+        else:
+            self._vram_val_lbl.setText(f"{pct}%")
+
+    def _on_flush_vram_clicked(self) -> None:
+        parent = self.parent()
+        if parent is not None and hasattr(parent, "release_other_workspace_models"):
+            parent.release_other_workspace_models(exclude_tab_id=None)
+        else:
+            flush_vram()
+        self._flush_vram_btn.setText("✓ VRAM Flushed")
+
     def _on_apply(self) -> None:
         if not self._validate_selection():
             return
+        vram_pct = int(self._vram_slider.value())
+        set_vram_limit_percent(vram_pct)
+        apply_vram_limit(vram_pct)
         set_auto_clean_temp(self._auto_clean_cb.isChecked())
         order: list[str] = []
         hidden: set[str] = set()

@@ -539,11 +539,20 @@ class MainWindow(QMainWindow):
                 return True
         return False
 
-    def release_other_workspace_models(self, exclude_tab_id: str | None = None) -> None:
-        """Unload GPU models held by other workspace tabs so the active run gets full VRAM."""
+    def release_other_workspace_models(self, exclude_tab_id: str | BaseWorkspaceTab | None = None) -> None:
+        """Unload GPU models held by other workspace tabs and flush reserved CUDA cache."""
+        if isinstance(exclude_tab_id, BaseWorkspaceTab):
+            exclude_id: str | None = exclude_tab_id.tab_id
+        else:
+            exclude_id = exclude_tab_id
+
         for tab_id, widget in self._all_workspaces.items():
-            if tab_id != exclude_tab_id:
+            if tab_id != exclude_id:
                 widget.unload_model()
+
+        from airtestry.core.settings import flush_vram
+
+        flush_vram()
 
     def _on_tab_changed(self, index: int) -> None:
         if self._active_tab is not None:

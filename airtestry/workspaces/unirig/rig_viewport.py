@@ -218,18 +218,25 @@ class RigViewport3D(QOpenGLWidget):
         GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, [0.28, 0.30, 0.36, 1.0])
 
     def resizeGL(self, w: int, h: int) -> None:
-        from OpenGL import GL, GLU
+        from OpenGL import GL
 
-        GL.glViewport(0, 0, max(1, w), max(1, h))
-        GL.glMatrixMode(GL.GL_PROJECTION)
-        GL.glLoadIdentity()
-        GLU.gluPerspective(42.0, max(1, w) / float(max(1, h)), max(0.01, self._radius * 0.02), self._radius * 60.0)
-        GL.glMatrixMode(GL.GL_MODELVIEW)
+        dpr = self.devicePixelRatioF()
+        GL.glViewport(0, 0, max(1, int(w * dpr)), max(1, int(h * dpr)))
 
     def paintGL(self) -> None:
         from OpenGL import GL, GLU
 
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
+
+        # Recompute projection every frame so large cm-scale FBX meshes never clip past the far plane
+        w = max(1, self.width())
+        h = max(1, self.height())
+        near_p = max(0.005, min(self._radius, self._distance) * 0.01)
+        far_p = max(100.0, self._radius * 80.0, self._distance * 20.0)
+        GL.glMatrixMode(GL.GL_PROJECTION)
+        GL.glLoadIdentity()
+        GLU.gluPerspective(42.0, w / float(h), near_p, far_p)
+        GL.glMatrixMode(GL.GL_MODELVIEW)
         GL.glLoadIdentity()
 
         yaw_r = math.radians(self._yaw)

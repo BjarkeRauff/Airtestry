@@ -123,6 +123,7 @@ class AnimationWorkspaceTab(BaseWorkspaceTab):
         form.addWidget(model_lbl)
 
         self.model_combo = QComboBox(scroll_content)
+        self.model_combo.setToolTip("Select the local text-to-3D motion diffusion model (e.g. Kimodo-SOMA).")
         form.addWidget(self.model_combo)
 
         self.model_status_label = QLabel("", scroll_content)
@@ -142,6 +143,7 @@ class AnimationWorkspaceTab(BaseWorkspaceTab):
         )
         self.prompt_edit.setMinimumHeight(105)
         self.prompt_edit.setMaximumHeight(180)
+        self.prompt_edit.setToolTip("Describe the desired human body action, speed, direction, and gestures.")
         form.addWidget(self.prompt_edit)
 
         # Duration slider (2.0s - 10.0s in 0.5s increments -> 4..20)
@@ -160,6 +162,7 @@ class AnimationWorkspaceTab(BaseWorkspaceTab):
         self.duration_slider.setRange(4, 20)  # value * 0.5 seconds
         self.duration_slider.setValue(10)  # 5.0 seconds
         self.duration_slider.setTickPosition(QSlider.TickPosition.NoTicks)
+        self.duration_slider.setToolTip("Length of the generated animation clip in seconds (at 30 FPS).")
         form.addWidget(self.duration_slider)
 
         # Denoising steps + Seed row
@@ -186,6 +189,7 @@ class AnimationWorkspaceTab(BaseWorkspaceTab):
         self.seed_spin = QSpinBox(scroll_content)
         self.seed_spin.setRange(-1, 2_147_483_647)
         self.seed_spin.setValue(-1)
+        self.seed_spin.setToolTip("Random seed for motion generation (-1 picks a fresh random seed every run).")
         seed_col.addWidget(seed_lbl)
         seed_col.addWidget(self.seed_spin)
 

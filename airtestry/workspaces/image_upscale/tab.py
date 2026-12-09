@@ -121,6 +121,7 @@ class ImageUpscaleWorkspaceTab(BaseWorkspaceTab):
         self.model_dropdown = QComboBox(panel)
         self.model_dropdown.setObjectName("modelDropdown")
         self.model_dropdown.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.model_dropdown.setToolTip("Select the local super-resolution model (Kandinsky ImageSR 2.0 diffusion or 4x-UltraSharp RRDB).")
         layout.addWidget(self.model_dropdown)
 
         self.model_status_label = QLabel("", panel)

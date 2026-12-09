@@ -38,7 +38,7 @@ class UltraSharpUpscaleModel(BaseImageUpscaleModel):
     repo_id = "Kim2091/UltraSharp"
     local_subdir = "4x-ultrasharp"
     description = "Fast RRDB super-resolution (~64 MB, 2x / 4x / 8x in seconds)"
-    model_order = 5
+    model_order = 10
     supported_scales = (2, 4, 8)
 
     def __init__(self) -> None:

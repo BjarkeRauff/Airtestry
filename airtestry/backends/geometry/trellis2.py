@@ -6,6 +6,7 @@ import atexit
 from datetime import datetime
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -243,9 +244,20 @@ class Trellis2Model(BaseGeometryModel):
                 if sys.platform == "win32"
                 else {}
             )
+            # Isolate .venv_trellis2 from any host PYTHONPATH/PYTHONHOME (e.g. a studio
+            # PyTorch 2.15 environment) so CUDA extensions strictly load .venv_trellis2's torch.
+            from airtestry.core.settings import flush_vram, get_vram_limit_percent
+
+            flush_vram()
+            worker_env = os.environ.copy()
+            worker_env["AIRTESTRY_VRAM_LIMIT_PCT"] = str(get_vram_limit_percent())
+            if worker_python == TRELLIS2_VENV_PYTHON:
+                worker_env.pop("PYTHONPATH", None)
+                worker_env.pop("PYTHONHOME", None)
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(PROJECT_ROOT),
+                env=worker_env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,

@@ -406,8 +406,8 @@ def compute_idle_pose_for_frame(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute forward-kinematics (world_rots (J,3,3), posed_joints (J,3)) for an idle frame.
 
-    Uses absolute target direction alignment for arm/forearm chains so T-pose or A-pose rigs
-    automatically lower their arms to the relaxed Kimodo idle stance at their sides.
+    Uses pure delta-based relative rotations so the character stays naturally in its bind
+    stance while breathing, shifting weight, and subtly moving its limbs without clipping.
     """
     f = int(frame_idx) % max(1, clip.num_frames)
     n_j = len(bind_joints)
@@ -415,13 +415,6 @@ def compute_idle_pose_for_frame(
 
     # Reverse map: bone_idx -> semantic role
     bone_to_role = {idx: role for role, idx in mapping.roles.items()}
-
-    # Build children list so we know each bone's bind-pose pointing direction
-    children: list[list[int]] = [[] for _ in range(n_j)]
-    for i in range(n_j):
-        p = int(par[i])
-        if 0 <= p < n_j and p != i:
-            children[p].append(i)
 
     # Compute topological depth
     depth = np.zeros(n_j, dtype=np.int32)
@@ -441,8 +434,8 @@ def compute_idle_pose_for_frame(
     if mapping.up_axis == 2:
         bob = np.array([bob[0], bob[2], bob[1]], dtype=np.float32)
 
-    # Roles that should align to the Kimodo pose's absolute limb direction (lowers T-pose arms!)
-    abs_align_roles = {"L_upper_arm", "L_forearm", "R_upper_arm", "R_forearm"}
+    # Axis-swap conjugation matrix if the rig is Z-up instead of Y-up
+    swap_yz = np.array([[1, 0, 0], [0, 0, 1], [0, 1, 0]], dtype=np.float32)
 
     world_rot = [np.eye(3, dtype=np.float32) for _ in range(n_j)]
     world_pos = [bind_joints[i].copy() for i in range(n_j)]
@@ -452,39 +445,21 @@ def compute_idle_pose_for_frame(
         p = int(par[i])
         role = bone_to_role.get(i)
 
+        local_delta = (
+            clip.delta_rots[role][f]
+            if (role and role in clip.delta_rots)
+            else np.eye(3, dtype=np.float32)
+        )
+        if mapping.up_axis == 2 and role and role in clip.delta_rots:
+            local_delta = swap_yz @ local_delta @ swap_yz
+
         if p < 0 or p >= n_j or p == i:
-            local_delta = (
-                clip.delta_rots[role][f]
-                if (role and role in clip.delta_rots)
-                else np.eye(3, dtype=np.float32)
-            )
             world_rot[i] = local_delta
             world_pos[i] = bind_joints[i] + bob
             continue
 
         offset = bind_joints[i] - bind_joints[p]
         world_pos[i] = world_pos[p] + (world_rot[p] @ offset)
-
-        if role in abs_align_roles and role in clip.target_dirs and children[i]:
-            # Compute bind-pose direction of this bone toward its child(ren)
-            child_center = bind_joints[children[i]].mean(axis=0)
-            bind_dir = child_center - bind_joints[i]
-            b_norm = float(np.linalg.norm(bind_dir))
-            if b_norm > 1e-5:
-                cur_dir = world_rot[p] @ (bind_dir / b_norm)
-                tgt = clip.target_dirs[role][f].copy()
-                if mapping.up_axis == 2:
-                    tgt = np.array([tgt[0], tgt[2], tgt[1]], dtype=np.float32)
-                align_r = _rot_between(cur_dir, tgt)
-                world_rot[i] = align_r @ world_rot[p]
-            else:
-                world_rot[i] = world_rot[p]
-        else:
-            local_delta = (
-                clip.delta_rots[role][f]
-                if (role and role in clip.delta_rots)
-                else np.eye(3, dtype=np.float32)
-            )
-            world_rot[i] = world_rot[p] @ local_delta
+        world_rot[i] = world_rot[p] @ local_delta
 
     return np.stack(world_rot, axis=0).astype(np.float32), np.stack(world_pos, axis=0).astype(np.float32)

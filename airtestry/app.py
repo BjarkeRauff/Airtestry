@@ -35,6 +35,9 @@ def _configure_gpu_runtime() -> None:
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
             torch.set_float32_matmul_precision("high")
+            from airtestry.core.settings import apply_vram_limit
+
+            apply_vram_limit()
     except ImportError:
         pass
 
@@ -46,6 +49,9 @@ def create_application(argv: list[str] | None = None) -> tuple[QApplication, Mai
         sys.path.append(third_party_dir)
 
     _configure_gpu_runtime()
+    from airtestry.core.file_dialogs import install_remember_file_dialogs
+
+    install_remember_file_dialogs()
 
     # Set Windows AppUserModelID BEFORE QApplication initializes COM/Shell so the
     # taskbar and Task Manager associate the process with Airtestry's icon immediately.

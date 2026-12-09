@@ -87,6 +87,56 @@ def set_auto_clean_temp(enabled: bool, path: Path = USER_SETTINGS_PATH) -> None:
     save_settings(data, path=path)
 
 
+def get_vram_limit_percent(path: Path = USER_SETTINGS_PATH) -> int:
+    """Return the user's max VRAM budget percentage (50..100; 100 = unlimited)."""
+    raw = load_settings(path).get("vram_limit_percent", 85)
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        val = 85
+    return max(50, min(100, val))
+
+
+def set_vram_limit_percent(percent: int, path: Path = USER_SETTINGS_PATH) -> None:
+    """Persist the max VRAM budget percentage (50..100)."""
+    clamped = max(50, min(100, int(percent)))
+    data = load_settings(path)
+    data["vram_limit_percent"] = clamped
+    save_settings(data, path=path)
+
+
+def apply_vram_limit(percent: int | None = None) -> float | None:
+    """Apply PyTorch's per-process CUDA memory fraction cap so cache reclaims before OOM."""
+    pct = get_vram_limit_percent() if percent is None else max(50, min(100, int(percent)))
+    frac = min(1.0, max(0.50, pct / 100.0))
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.set_per_process_memory_fraction(frac, 0)
+            return frac
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def flush_vram() -> None:
+    """Aggressively reclaim Python objects and PyTorch's reserved CUDA cache back to the driver."""
+    import gc
+
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
+            if hasattr(torch.cuda, "ipc_collect"):
+                torch.cuda.ipc_collect()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _iter_airtestry_temp_targets() -> list[Path]:
     """Collect Airtestry-owned temporary/staging files and folders (never user exports or weights)."""
     import tempfile

@@ -35,8 +35,8 @@ class GeometryRequest:
     texture_size: int = 1024
     decimation_target: int = 200_000
     use_ultratex: bool = False
-    trellis_mesh_mode: str = "watertight"  # "watertight" | "single_wall" | "watertight_cull"
-    trellis_cull_grid_res: int = 160
+    trellis_mesh_mode: str = "watertight_cull"  # "watertight_cull" | "watertight" | "single_wall" | "raw_no_remesh"
+    trellis_cull_grid_res: int = 48
     seed: int = 42
 
     # Ubisoft CHORD Image-to-PBR options

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from airtestry.backends.mocap.base import (
     BaseMocapModel,
+    CameraTrack,
     DetectedPerson,
     FootLockSettings,
     MocapProgressCallback,
@@ -21,6 +22,7 @@ def register_builtin_mocap_models() -> None:
 
 __all__ = [
     "BaseMocapModel",
+    "CameraTrack",
     "DetectedPerson",
     "FootLockSettings",
     "MocapProgressCallback",

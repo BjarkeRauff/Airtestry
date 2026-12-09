@@ -43,7 +43,7 @@ class KandinskyImageSRModel(BaseImageUpscaleModel):
     repo_id = "kandinskylab/Kandinsky-ImageSR-2.0-GGUF"
     local_subdir = "kandinsky-imagesr-2.0"
     description = "Kandinsky ImageSR 2.0 one-step diffusion super-resolution (2x / 4x / 8x)"
-    model_order = 10
+    model_order = 5
     supported_scales = (2, 4, 8)
 
     def __init__(self) -> None:

@@ -121,6 +121,7 @@ class ImageEditWorkspaceTab(BaseWorkspaceTab):
         self.model_dropdown = QComboBox(panel)
         self.model_dropdown.setObjectName("modelDropdown")
         self.model_dropdown.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.model_dropdown.setToolTip("Select the local image-editing / multi-reference model to run.")
         layout.addWidget(self.model_dropdown)
 
         self.model_status_label = QLabel("", panel)
@@ -186,6 +187,7 @@ class ImageEditWorkspaceTab(BaseWorkspaceTab):
             "Multi-image: Place the object from Image 1 into the environment from Image 2"
         )
         self.prompt_input.setMinimumHeight(130)
+        self.prompt_input.setToolTip("Describe how to edit, relight, restyle, or combine your reference image(s).")
         layout.addWidget(self.prompt_input, stretch=1)
 
         # Progress bar container

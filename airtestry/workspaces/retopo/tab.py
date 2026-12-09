@@ -176,7 +176,7 @@ class RetopoWorkspaceTab(BaseWorkspaceTab):
         self.source_name_lbl.setWordWrap(True)
         card_layout.addWidget(self.source_name_lbl)
 
-        self.source_meta_lbl = QLabel("Supports .glb, .gltf, .obj, .ply, .stl", self.source_card)
+        self.source_meta_lbl = QLabel("Supports .fbx, .glb, .gltf, .obj, .ply, .stl", self.source_card)
         self.source_meta_lbl.setObjectName("panelSubtitle")
         self.source_meta_lbl.setWordWrap(True)
         card_layout.addWidget(self.source_meta_lbl)
@@ -198,6 +198,9 @@ class RetopoWorkspaceTab(BaseWorkspaceTab):
         self.method_dropdown.addItem("Instant Meshes (Pure Quads — Watertight)", userData="instant_pure_quad")
         self.method_dropdown.addItem("Instant Meshes (Quad-Dominant)", userData="instant_quad_dominant")
         self.method_dropdown.addItem("Fast QEM Decimation (Triangles)", userData="fast_decimate")
+        self.method_dropdown.setToolTip(
+            "Instant Meshes remeshes into clean quad flow; Fast QEM Decimation preserves the existing surface while reducing triangle count."
+        )
         s_layout.addWidget(self.method_dropdown)
 
         # Target faces slider + custom polycount input
@@ -220,6 +223,7 @@ class RetopoWorkspaceTab(BaseWorkspaceTab):
         self.target_faces_slider = QSlider(Qt.Orientation.Horizontal, sc)
         self.target_faces_slider.setRange(5, 500)  # ×100 => 500 .. 50,000 quick range
         self.target_faces_slider.setValue(50)  # 5,000
+        self.target_faces_slider.setToolTip("Quickly drag to pick a target face count (500–50,000), or type any value up to 2,000,000 in the box above.")
         s_layout.addWidget(self.target_faces_slider)
 
         # Crease angle slider
@@ -255,19 +259,23 @@ class RetopoWorkspaceTab(BaseWorkspaceTab):
         self.smooth_slider = QSlider(Qt.Orientation.Horizontal, sc)
         self.smooth_slider.setRange(0, 6)
         self.smooth_slider.setValue(2)
+        self.smooth_slider.setToolTip("Number of Instant Meshes vertex smoothing iterations for cleaner, more uniform quad spacing.")
         s_layout.addWidget(self.smooth_slider)
 
         # Checkboxes
         self.align_bounds_cb = QCheckBox("Align quad flow to open boundaries", sc)
         self.align_bounds_cb.setChecked(False)
+        self.align_bounds_cb.setToolTip("Aligns Instant Meshes edge loops along open mesh borders (useful for clothing hems or open shells).")
         s_layout.addWidget(self.align_bounds_cb)
 
         self.auto_uv_cb = QCheckBox("Auto UV Unwrap (xatlas)", sc)
         self.auto_uv_cb.setChecked(True)
+        self.auto_uv_cb.setToolTip("Automatically generates non-overlapping UV islands on the retopologized mesh using xatlas.")
         s_layout.addWidget(self.auto_uv_cb)
 
         self.transfer_tex_cb = QCheckBox("Transfer / Re-Bake PBR Textures", sc)
         self.transfer_tex_cb.setChecked(True)
+        self.transfer_tex_cb.setToolTip("Projects Base Color, Normal, Roughness, and Metallic maps from the high-res source mesh onto the new UVs.")
         s_layout.addWidget(self.transfer_tex_cb)
 
         tex_row = QHBoxLayout()
@@ -281,6 +289,7 @@ class RetopoWorkspaceTab(BaseWorkspaceTab):
         self.tex_res_dropdown.addItem("2048 × 2048 (High Res)", userData=2048)
         self.tex_res_dropdown.addItem("1024 × 1024 (Fast)", userData=1024)
         self.tex_res_dropdown.addItem("512 × 512 (Draft)", userData=512)
+        self.tex_res_dropdown.setToolTip("Resolution of the re-baked PBR texture maps transferred onto the retopologized mesh.")
         tex_row.addWidget(self.tex_res_dropdown)
         s_layout.addLayout(tex_row)
 
@@ -389,7 +398,7 @@ class RetopoWorkspaceTab(BaseWorkspaceTab):
             self,
             "Import 3D Mesh for Retopology",
             "",
-            "3D Meshes (*.glb *.gltf *.obj *.ply *.stl);;All Files (*.*)",
+            "3D Meshes (*.fbx *.glb *.gltf *.obj *.ply *.stl);;All Files (*.*)",
         )
         if file_path:
             self._load_mesh_file(Path(file_path))
@@ -588,12 +597,12 @@ class RetopoWorkspaceTab(BaseWorkspaceTab):
         from airtestry.backends.retopo.retopo_engine import RETOPO_OUTPUTS_DIR
 
         RETOPO_OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
-        default_name = f"{self._last_result.source_stem}_retopo.glb"
+        default_name = f"{self._last_result.source_stem}_retopo.fbx"
         out_path, _ = QFileDialog.getSaveFileName(
             self,
             "Export Retopologized Mesh",
             str(RETOPO_OUTPUTS_DIR / default_name),
-            "glTF Binary (*.glb);;Wavefront OBJ (*.obj);;Autodesk FBX (*.fbx)",
+            "Autodesk FBX (*.fbx);;glTF Binary (*.glb);;Wavefront OBJ (*.obj)",
         )
         if not out_path:
             return

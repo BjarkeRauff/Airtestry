@@ -116,6 +116,7 @@ class ImageGenWorkspaceTab(BaseWorkspaceTab):
         self.model_dropdown = QComboBox(panel)
         self.model_dropdown.setObjectName("modelDropdown")
         self.model_dropdown.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.model_dropdown.setToolTip("Select the local text-to-image diffusion model to run.")
         layout.addWidget(self.model_dropdown)
 
         self.model_status_label = QLabel("", panel)
@@ -136,6 +137,7 @@ class ImageGenWorkspaceTab(BaseWorkspaceTab):
         self.resolution_dropdown.addItem("512 × 512 (Quick Draft)", userData=(512, 512))
         self.resolution_dropdown.addItem("1024 × 576 (16:9 Wide)", userData=(1024, 576))
         self.resolution_dropdown.addItem("576 × 1024 (9:16 Portrait)", userData=(576, 1024))
+        self.resolution_dropdown.setToolTip("Output image width and height in pixels. Higher resolutions give finer detail but take slightly longer.")
         layout.addWidget(self.resolution_dropdown)
 
         # Seed section
@@ -182,6 +184,7 @@ class ImageGenWorkspaceTab(BaseWorkspaceTab):
             "scratches, studio rim lighting, neutral backdrop, 3D concept render"
         )
         self.prompt_input.setMinimumHeight(180)
+        self.prompt_input.setToolTip("Describe the subject, materials, lighting, camera angle, and style to generate.")
         layout.addWidget(self.prompt_input, stretch=1)
 
         # Progress readout & bar above Generate button

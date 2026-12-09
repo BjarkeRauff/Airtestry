@@ -6,8 +6,8 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt, QThread
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from PySide6.QtCore import QRect, Qt, QThread
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -26,7 +26,6 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QScrollArea,
     QSplitter,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -44,7 +43,6 @@ from airtestry.core.paths import OUTPUTS_DIR
 from airtestry.core.workspace_base import BaseWorkspaceTab
 from airtestry.core.workspace_registry import WorkspaceRegistry
 from airtestry.ui.model_availability import sync_model_dropdown
-from airtestry.ui.widgets.image_viewport import ImageViewer
 from airtestry.ui.widgets.skeleton_viewport_3d import SkeletonViewport3D
 from airtestry.workspaces.mocap.worker import MocapWorker
 
@@ -54,6 +52,64 @@ def _rgb_to_qpixmap(rgb: np.ndarray) -> QPixmap:
     contiguous = np.ascontiguousarray(rgb)
     qimg = QImage(contiguous.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
     return QPixmap.fromImage(qimg)
+
+
+class _SyncVideoPane(QFrame):
+    """Lightweight aspect-ratio-preserving video frame pane for side-by-side mocap playback."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMinimumWidth(220)
+        self._pixmap: QPixmap | None = None
+        self._overlay_text: str = ""
+
+    def set_frame(self, pixmap: QPixmap | None, overlay_text: str = "") -> None:
+        self._pixmap = pixmap
+        self._overlay_text = overlay_text
+        self.update()
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.fillRect(self.rect(), QColor("#0B0E14"))
+
+        if self._pixmap is None or self._pixmap.isNull():
+            painter.setPen(QColor("#64748B"))
+            font = QFont()
+            font.setPointSize(10)
+            painter.setFont(font)
+            painter.drawText(
+                self.rect().adjusted(20, 20, -20, -20),
+                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                "Source Video\n\nLoad a video clip to play it side-by-side\nsynced with the 3D mocap playback.",
+            )
+            painter.end()
+            return
+
+        pad = 10
+        avail = self.rect().adjusted(pad, pad, -pad, -pad)
+        if avail.width() > 4 and avail.height() > 4:
+            scaled_sz = self._pixmap.size().scaled(avail.size(), Qt.AspectRatioMode.KeepAspectRatio)
+            x = avail.x() + (avail.width() - scaled_sz.width()) // 2
+            y = avail.y() + (avail.height() - scaled_sz.height()) // 2
+            painter.drawPixmap(QRect(x, y, scaled_sz.width(), scaled_sz.height()), self._pixmap)
+
+        if self._overlay_text:
+            font = QFont()
+            font.setPointSize(9)
+            painter.setFont(font)
+            fm = painter.fontMetrics()
+            tw = fm.horizontalAdvance(self._overlay_text) + 16
+            th = fm.height() + 8
+            pill = QRect(self.width() - tw - 12, 12, tw, th)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(15, 23, 42, 195))
+            painter.drawRoundedRect(pill, 6, 6)
+            painter.setPen(QColor("#E2E8F0"))
+            painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, self._overlay_text)
+
+        painter.end()
 
 
 @WorkspaceRegistry.register
@@ -82,6 +138,7 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         self._first_frame_rgb: np.ndarray | None = None
         self._detected_people: list[DetectedPerson] = []
         self._video_cap = None
+        self._last_cap_frame: int = -1
 
         self._build_ui()
         self._populate_models()
@@ -144,6 +201,7 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         form.addWidget(model_lbl)
 
         self.model_combo = QComboBox(content)
+        self.model_combo.setToolTip("Select the local 3D motion capture backend (ExMR whole-body body/hands/feet reconstruction).")
         form.addWidget(self.model_combo)
 
         self.model_status_label = QLabel("", content)
@@ -191,6 +249,7 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         self.track_mode_combo.addItem("Single Person (Pick 1)", userData="single")
         self.track_mode_combo.addItem("Selected People (Checkboxes)", userData="selected")
         self.track_mode_combo.addItem("All People (Auto-Track All)", userData="all")
+        self.track_mode_combo.setToolTip("Choose whether to reconstruct 1 chosen person, a checked subset, or every detected person in the video.")
         form.addWidget(self.track_mode_combo)
 
         self.single_person_row = QWidget(content)
@@ -202,6 +261,7 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         person_lbl.setObjectName("sectionLabel")
         self.person_combo = QComboBox(self.single_person_row)
         self.person_combo.addItem("Auto (Largest Person)", userData=0)
+        self.person_combo.setToolTip("Select which detected person to track and reconstruct (click 'Detect People' first to list all subjects).")
         person_row.addWidget(person_lbl)
         person_row.addWidget(self.person_combo, stretch=1)
         form.addWidget(self.single_person_row)
@@ -226,6 +286,7 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         self.start_spin.setDecimals(1)
         self.start_spin.setSingleStep(0.5)
         self.start_spin.setValue(0.0)
+        self.start_spin.setToolTip("Trim start time in seconds to begin motion capture partway through the video.")
         start_col.addWidget(start_lbl)
         start_col.addWidget(self.start_spin)
 
@@ -239,6 +300,7 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         self.end_spin.setSingleStep(0.5)
         self.end_spin.setValue(0.0)
         self.end_spin.setSpecialValueText("Full")
+        self.end_spin.setToolTip("Trim end time in seconds (leave at 0 / Full to process until the end of the clip).")
         end_col.addWidget(self.end_label)
         end_col.addWidget(self.end_spin)
 
@@ -255,7 +317,9 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         cam_row.setContentsMargins(0, 0, 0, 0)
         cam_row.setSpacing(12)
         self.cam_static_radio = QRadioButton("Static Camera", content)
+        self.cam_static_radio.setToolTip("Use when the video was filmed on a tripod or stationary camera (faster and locks world drift).")
         self.cam_moving_radio = QRadioButton("Moving Camera", content)
+        self.cam_moving_radio.setToolTip("Runs visual odometry (SimpleVO) to track handheld/panning camera motion in 3D.")
         self.cam_static_radio.setChecked(True)
         self.cam_group = QButtonGroup(content)
         self.cam_group.addButton(self.cam_static_radio)
@@ -268,6 +332,7 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         # Motion smoothing
         self.smooth_checkbox = QCheckBox("Smooth motion (global temporal filter)", content)
         self.smooth_checkbox.setChecked(True)
+        self.smooth_checkbox.setToolTip("Applies Gaussian temporal smoothing across frames to reduce high-frequency joint jitter.")
         form.addWidget(self.smooth_checkbox)
 
         # Motion Correction / Foot Locking section
@@ -277,6 +342,7 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
 
         self.foot_lock_checkbox = QCheckBox("Enable foot locking && ground cleanup", content)
         self.foot_lock_checkbox.setChecked(True)
+        self.foot_lock_checkbox.setToolTip("Pins planted feet to the ground plane to eliminate foot sliding and floating.")
         form.addWidget(self.foot_lock_checkbox)
 
         preset_row = QHBoxLayout()
@@ -289,6 +355,7 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         self.preset_combo.addItem("Normal (Balanced)", userData="normal")
         self.preset_combo.addItem("Strong (Firm lock)", userData="strong")
         self.preset_combo.setCurrentIndex(1)
+        self.preset_combo.setToolTip("Controls how aggressively planted feet are locked to the floor plane.")
         preset_row.addWidget(preset_lbl)
         preset_row.addWidget(self.preset_combo, stretch=1)
         form.addLayout(preset_row)
@@ -298,18 +365,21 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         floor_row.setSpacing(8)
         self.auto_floor_checkbox = QCheckBox("Auto Floor", content)
         self.auto_floor_checkbox.setChecked(True)
+        self.auto_floor_checkbox.setToolTip("Automatically estimates the ground plane Y height from planted foot positions.")
         self.floor_y_spin = QDoubleSpinBox(content)
         self.floor_y_spin.setRange(-2.5, 2.5)
         self.floor_y_spin.setDecimals(3)
         self.floor_y_spin.setSingleStep(0.02)
         self.floor_y_spin.setSuffix(" m")
         self.floor_y_spin.setEnabled(False)
+        self.floor_y_spin.setToolTip("Manual ground plane height in meters when Auto Floor is unchecked.")
         floor_row.addWidget(self.auto_floor_checkbox)
         floor_row.addWidget(self.floor_y_spin, stretch=1)
         form.addLayout(floor_row)
 
         self.show_indicators_checkbox = QCheckBox("Show foot-lock && floor indicators in viewport", content)
         self.show_indicators_checkbox.setChecked(True)
+        self.show_indicators_checkbox.setToolTip("Displays teal/amber floor contact rings and timeline bars showing when L/R feet are locked.")
         form.addWidget(self.show_indicators_checkbox)
 
         self.apply_correction_btn = QPushButton("Apply Foot-Lock Correction", content)
@@ -318,6 +388,13 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         self.apply_correction_btn.setEnabled(False)
         self.apply_correction_btn.setToolTip("Re-apply foot locking & floor settings on CPU without re-running ExMR")
         form.addWidget(self.apply_correction_btn)
+
+        self.export_camera_fbx_cb = QCheckBox("Include recorded camera in FBX export", content)
+        self.export_camera_fbx_cb.setChecked(True)
+        self.export_camera_fbx_cb.setToolTip(
+            "Embed the reconstructed 3D camera (animated position, rotation, and focal length) inside exported .fbx files"
+        )
+        form.addWidget(self.export_camera_fbx_cb)
 
         form.addStretch()
         scroll.setWidget(content)
@@ -358,7 +435,7 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         v_layout.setContentsMargins(0, 0, 0, 0)
         v_layout.setSpacing(0)
 
-        # Top view switcher bar (3D Rig vs Source Video)
+        # Top viewport toolbar (Split Video toggle + Multi-Actor selector + Floor readout)
         bar = QFrame(container)
         bar.setObjectName("viewportToolbar")
         bar.setFixedHeight(38)
@@ -366,24 +443,26 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         b_layout.setContentsMargins(14, 0, 14, 0)
         b_layout.setSpacing(8)
 
-        self.view_rig_btn = QPushButton("3D Rig + Foot Locks", bar)
-        self.view_rig_btn.setProperty("variant", "viewportTool")
-        self.view_rig_btn.setCheckable(True)
-        self.view_rig_btn.setChecked(True)
-        self.view_rig_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.split_video_btn = QPushButton("Split Video", bar)
+        self.split_video_btn.setProperty("variant", "viewportTool")
+        self.split_video_btn.setCheckable(True)
+        self.split_video_btn.setChecked(False)
+        self.split_video_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.split_video_btn.setToolTip(
+            "Split viewport to play the source video on the right side, synced with 3D mocap playback"
+        )
+        b_layout.addWidget(self.split_video_btn)
 
-        self.view_video_btn = QPushButton("Source Video", bar)
-        self.view_video_btn.setProperty("variant", "viewportTool")
-        self.view_video_btn.setCheckable(True)
-        self.view_video_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.view_video_btn.hide()
-
-        self.view_btn_group = QButtonGroup(bar)
-        self.view_btn_group.addButton(self.view_rig_btn, 0)
-        self.view_btn_group.addButton(self.view_video_btn, 1)
-
-        b_layout.addWidget(self.view_rig_btn)
-        b_layout.addWidget(self.view_video_btn)
+        self.camera_view_btn = QPushButton("Camera View", bar)
+        self.camera_view_btn.setProperty("variant", "viewportTool")
+        self.camera_view_btn.setCheckable(True)
+        self.camera_view_btn.setChecked(False)
+        self.camera_view_btn.setEnabled(False)
+        self.camera_view_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.camera_view_btn.setToolTip(
+            "Look through the reconstructed ExMR camera (matches the source video's angle and lens)"
+        )
+        b_layout.addWidget(self.camera_view_btn)
 
         self.actor_inspect_combo = QComboBox(bar)
         self.actor_inspect_combo.setToolTip("Select which tracked actor's foot-lock tracks & floor to inspect")
@@ -398,17 +477,24 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         b_layout.addWidget(self.floor_readout_label)
         v_layout.addWidget(bar)
 
-        self.view_stack = QStackedWidget(container)
-        self.viewport = SkeletonViewport3D(container)
+        self.viewport_splitter = QSplitter(Qt.Orientation.Horizontal, container)
+        self.viewport_splitter.setHandleWidth(3)
+        self.viewport_splitter.setChildrenCollapsible(False)
+
+        self.viewport = SkeletonViewport3D(self.viewport_splitter)
         self.viewport.canvas.set_empty_placeholder(
             "3D Mocap Viewport",
             "Load a single video clip and click Reconstruct 3D.\n"
             "Teal / Amber floor rings & timeline bars show active L/R foot locking.",
         )
-        self.video_viewer = ImageViewer(container)
-        self.view_stack.addWidget(self.viewport)
-        self.view_stack.addWidget(self.video_viewer)
-        v_layout.addWidget(self.view_stack, stretch=1)
+        self.video_pane = _SyncVideoPane(self.viewport_splitter)
+        self.video_pane.hide()
+
+        self.viewport_splitter.addWidget(self.viewport)
+        self.viewport_splitter.addWidget(self.video_pane)
+        self.viewport_splitter.setStretchFactor(0, 1)
+        self.viewport_splitter.setStretchFactor(1, 1)
+        v_layout.addWidget(self.viewport_splitter, stretch=1)
         return container
 
     def _populate_models(self) -> None:
@@ -431,7 +517,8 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         self.show_indicators_checkbox.toggled.connect(self.viewport.set_show_foot_indicators)
         self.apply_correction_btn.clicked.connect(lambda _c=False: self._on_apply_correction_clicked())
         self.reconstruct_btn.clicked.connect(lambda _c=False: self._on_reconstruct_clicked())
-        self.view_btn_group.idClicked.connect(self.view_stack.setCurrentIndex)
+        self.split_video_btn.toggled.connect(self._on_split_video_toggled)
+        self.camera_view_btn.toggled.connect(self.viewport.set_use_recorded_camera)
         self.viewport.frame_changed.connect(self._sync_video_frame)
         self.viewport.export_fbx_requested.connect(self._on_export_fbx)
         self.viewport.export_bvh_requested.connect(self._on_export_bvh)
@@ -532,6 +619,7 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
             return
 
         self._video_cap = cap
+        self._last_cap_frame = 0
         self._video_path = path
         self._video_fps = fps
         self._video_frames = frames
@@ -554,7 +642,10 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
             f"{path.name}\n{w}×{h} • {fps:.1f} FPS • {frames} frames ({self._video_duration:.1f}s)"
         )
         self._redraw_video_thumbnail()
-        self.video_viewer.set_image(_rgb_to_qpixmap(self._first_frame_rgb).toImage())
+        self.video_pane.set_frame(
+            _rgb_to_qpixmap(self._first_frame_rgb),
+            f"Frame 1 / {frames}" if frames > 0 else "Source Video",
+        )
         self.status_label.setText(f"Loaded {path.name}")
 
     def _on_track_mode_changed(self) -> None:
@@ -618,23 +709,73 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         if self._first_frame_rgb is None:
             return
         pm = _rgb_to_qpixmap(self._first_frame_rgb)
+        img_w, img_h = pm.width(), pm.height()
+        crop_rect: QRect | None = None
+
         if self._detected_people:
-            painter = QPainter(pm)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             mode = str(self.track_mode_combo.currentData() or "single")
             selected_set = (
                 {p.person_id for p in self._detected_people}
                 if mode == "all"
                 else set(self._selected_person_indices())
             )
+            selected_people = [p for p in self._detected_people if p.person_id in selected_set]
+
+            # Compute a padded crop around the currently selected person(s) so the
+            # user can clearly see who is picked even in wide / crowded shots.
+            if selected_people and img_w > 0 and img_h > 0:
+                ux1 = min(float(p.bbox_xyxy[0]) for p in selected_people)
+                uy1 = min(float(p.bbox_xyxy[1]) for p in selected_people)
+                ux2 = max(float(p.bbox_xyxy[2]) for p in selected_people)
+                uy2 = max(float(p.bbox_xyxy[3]) for p in selected_people)
+                uw = max(1.0, ux2 - ux1)
+                uh = max(1.0, uy2 - uy1)
+
+                pad = max(uw, uh) * 0.28
+                cx1 = ux1 - pad
+                cy1 = uy1 - pad
+                cx2 = ux2 + pad
+                cy2 = uy2 + pad
+
+                # Match thumbnail aspect ratio softly so the zoomed crop fills the card cleanly
+                target_w = max(220, self.video_thumb.width() - 8)
+                target_h = max(80, self.video_thumb.height() - 8)
+                target_ar = target_w / float(target_h)
+                cw = cx2 - cx1
+                ch = cy2 - cy1
+                if cw / max(ch, 1.0) < target_ar:
+                    extra = (ch * target_ar - cw) * 0.5
+                    cx1 -= extra
+                    cx2 += extra
+                else:
+                    extra = (cw / target_ar - ch) * 0.5
+                    cy1 -= extra
+                    cy2 += extra
+
+                ix1 = max(0, int(round(cx1)))
+                iy1 = max(0, int(round(cy1)))
+                ix2 = min(img_w, int(round(cx2)))
+                iy2 = min(img_h, int(round(cy2)))
+                if (ix2 - ix1) >= 24 and (iy2 - iy1) >= 24:
+                    crop_rect = QRect(ix1, iy1, ix2 - ix1, iy2 - iy1)
+
+            ref_dim = max(crop_rect.width(), crop_rect.height()) if crop_rect is not None else max(img_w, img_h)
+            sel_pen_w = max(2, int(round(ref_dim * 0.011)))
+            unsel_pen_w = max(1, sel_pen_w // 2)
+
+            painter = QPainter(pm)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             box_colors = ("#3B82F6", "#3ECF8E", "#F472B6", "#FBBF24", "#A78BFA", "#38BDF8")
             for p in self._detected_people:
                 is_sel = p.person_id in selected_set
                 color = QColor(box_colors[p.person_id % len(box_colors)]) if is_sel else QColor("#64748B")
-                painter.setPen(QPen(color, 5 if is_sel else 2))
+                painter.setPen(QPen(color, sel_pen_w if is_sel else unsel_pen_w))
                 x1, y1, x2, y2 = p.bbox_xyxy
                 painter.drawRect(int(x1), int(y1), int(x2 - x1), int(y2 - y1))
             painter.end()
+
+            if crop_rect is not None:
+                pm = pm.copy(crop_rect)
 
         scaled = pm.scaled(
             max(220, self.video_thumb.width() - 8),
@@ -643,18 +784,46 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
             Qt.TransformationMode.SmoothTransformation,
         )
         self.video_thumb.setPixmap(scaled)
+        if self._last_result is None and self.video_pane.isVisible():
+            self.video_pane.set_frame(pm, "Selected Subject" if crop_rect is not None else "Source Video")
 
-    def _sync_video_frame(self, frame_idx: int) -> None:
-        if self.view_stack.currentIndex() != 1 or self._video_cap is None:
+    def _on_split_video_toggled(self, checked: bool) -> None:
+        self.video_pane.setVisible(checked)
+        if checked:
+            total_w = max(480, self.viewport_splitter.width())
+            left_w = int(total_w * 0.55)
+            self.viewport_splitter.setSizes([left_w, total_w - left_w])
+            if self._video_cap is not None:
+                cur_f = int(getattr(self.viewport.canvas, "_current_frame", 0))
+                self._sync_video_frame(cur_f, force=True)
+            elif self._first_frame_rgb is not None:
+                self.video_pane.set_frame(_rgb_to_qpixmap(self._first_frame_rgb), "Source Video")
+
+    def _sync_video_frame(self, frame_idx: int, force: bool = False) -> None:
+        if not self.video_pane.isVisible() or self._video_cap is None:
             return
         import cv2
 
         start_f = self._last_result.start_frame if self._last_result is not None else 0
-        self._video_cap.set(cv2.CAP_PROP_POS_FRAMES, start_f + frame_idx)
+        target_f = max(0, int(start_f) + int(frame_idx))
+        if self._video_frames > 0:
+            target_f = min(target_f, self._video_frames - 1)
+
+        if not force and target_f == self._last_cap_frame:
+            return
+
+        # Sequential read during normal playback avoids costly H.264 keyframe seeks on every tick
+        if target_f != self._last_cap_frame + 1:
+            self._video_cap.set(cv2.CAP_PROP_POS_FRAMES, target_f)
         ok, bgr = self._video_cap.read()
         if ok and bgr is not None:
+            self._last_cap_frame = target_f
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-            self.video_viewer.set_image(_rgb_to_qpixmap(rgb).toImage())
+            total_f = self._video_frames if self._video_frames > 0 else target_f + 1
+            self.video_pane.set_frame(
+                _rgb_to_qpixmap(rgb),
+                f"Frame {target_f + 1} / {total_f}",
+            )
 
     # ── Reconstruction & Foot-Lock Correction ─────────────────────────
 
@@ -802,6 +971,13 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
             ),
             show_indicators=self.show_indicators_checkbox.isChecked(),
         )
+        self.viewport.set_camera_track(result.camera)
+        has_cam = result.camera is not None
+        self.camera_view_btn.setEnabled(has_cam)
+        if not has_cam:
+            self.camera_view_btn.setChecked(False)
+        else:
+            self.viewport.set_use_recorded_camera(self.camera_view_btn.isChecked())
 
         l_pct = float(active_contacts[:, 0].mean() * 100.0) if active_contacts is not None else 0.0
         r_pct = float(active_contacts[:, 1].mean() * 100.0) if active_contacts is not None else 0.0
@@ -809,6 +985,9 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
             f"Floor Y: {active_floor_y:+.3f} m  •  L Lock {l_pct:.0f}%  •  R Lock {r_pct:.0f}%"
         )
         self.apply_correction_btn.setEnabled(True)
+        if self.video_pane.isVisible() and self._video_cap is not None:
+            cur_f = int(getattr(self.viewport.canvas, "_current_frame", 0))
+            self._sync_video_frame(cur_f, force=True)
 
     def _on_inspect_actor_changed(self, idx: int) -> None:
         if self._last_result is not None and idx >= 0:
@@ -864,6 +1043,7 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
         from airtestry.core.fbx_exporter import export_skeleton_to_fbx
 
         OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+        export_cam = self._last_result.camera if self.export_camera_fbx_cb.isChecked() else None
         if self._last_result.person_count > 1:
             dest_dir = QFileDialog.getExistingDirectory(
                 self,
@@ -885,6 +1065,7 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
                             joint_names=self._last_result.joint_names,
                             fps=self._last_result.fps,
                             take_name=f"{stem}_person{idx}",
+                            camera=export_cam,
                         )
                     )
                 self.status_label.setText(f"Exported {len(saved)} FBX files to {Path(dest_dir).name}/")
@@ -908,8 +1089,10 @@ class MocapWorkspaceTab(BaseWorkspaceTab):
                 joint_names=self._last_result.joint_names,
                 fps=self._last_result.fps,
                 take_name=Path(dest).stem,
+                camera=export_cam,
             )
-            self.status_label.setText(f"Exported FBX: {saved.name}")
+            cam_note = " (+ camera)" if export_cam is not None else ""
+            self.status_label.setText(f"Exported FBX: {saved.name}{cam_note}")
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "FBX Export Failed", str(exc))
 

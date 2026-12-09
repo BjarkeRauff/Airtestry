@@ -18,6 +18,7 @@ import torch
 from airtestry.backends.imagediffusion.base import capture_tqdm_progress
 from airtestry.backends.mocap.base import (
     BaseMocapModel,
+    CameraTrack,
     DetectedPerson,
     FootLockSettings,
     MocapProgressCallback,
@@ -706,6 +707,7 @@ class ExMRMocapModel(BaseMocapModel):
         smplx_model = SmplxModel(self.smplx_ckpt())
         joint_names = list(smplx_model.joint_names[:55])
         reconstructed_tracks: list[PersonMocapTrack] = []
+        camera_track: CameraTrack | None = None
 
         for actor_idx, (actor_label, bbx_xyxy) in enumerate(tracked_actors, start=1):
             tag = f"[{actor_label} ({actor_idx}/{n_actors})] " if n_actors > 1 else ""
@@ -765,6 +767,7 @@ class ExMRMocapModel(BaseMocapModel):
                         fps=fps,
                     )
                     smplx_global = {k: v[0].detach().cpu() for k, v in out["smplx_global"].items()}
+                    smplx_incam = {k: v[0].detach().cpu() for k, v in out["smplx_incam"].items()}
                     static_conf_logits = out["static_conf_logits"][0].detach().cpu()
             finally:
                 del model
@@ -772,8 +775,22 @@ class ExMRMocapModel(BaseMocapModel):
 
             with torch.no_grad():
                 joints_all = smplx_model.joints(**smplx_global).detach().cpu().numpy().astype(np.float32)
+                incam_joints = (
+                    smplx_model.joints(**smplx_incam).detach().cpu().numpy().astype(np.float32)[:, :22, :]
+                    if camera_track is None
+                    else None
+                )
 
             raw_joints = joints_all[:, :55, :]
+            if camera_track is None and incam_joints is not None:
+                camera_track = self._solve_camera_track(
+                    incam_joints=incam_joints,
+                    world_joints=raw_joints[:, :22, :],
+                    K_mat=K[0].detach().cpu().numpy().astype(np.float64),
+                    image_width=width,
+                    image_height=height,
+                    static_camera=request.static_camera,
+                )
             contact_probs = torch.sigmoid(static_conf_logits).numpy().astype(np.float32)
             corrected_joints, foot_contacts, floor_y = apply_foot_locking(
                 raw_joints=raw_joints,
@@ -826,6 +843,7 @@ class ExMRMocapModel(BaseMocapModel):
             bvh_path=primary.bvh_path,
             npz_path=primary.npz_path,
             tracks=reconstructed_tracks,
+            camera=camera_track,
             metadata={
                 "track_mode": request.track_mode,
                 "person_count": n_actors,
@@ -834,6 +852,60 @@ class ExMRMocapModel(BaseMocapModel):
                 "foot_lock_enabled": request.foot_lock.enabled,
                 "foot_lock_preset": request.foot_lock.preset,
             },
+        )
+
+    @staticmethod
+    def _solve_camera_track(
+        incam_joints: np.ndarray,
+        world_joints: np.ndarray,
+        K_mat: np.ndarray,
+        image_width: int,
+        image_height: int,
+        static_camera: bool = False,
+    ) -> CameraTrack:
+        """Recover per-frame camera-to-world pose (R_c2w, t_c2w) via rigid Kabsch alignment."""
+        n_frames = min(len(incam_joints), len(world_joints))
+        positions = np.zeros((n_frames, 3), dtype=np.float32)
+        rotations = np.zeros((n_frames, 3, 3), dtype=np.float32)
+
+        for t in range(n_frames):
+            pc = incam_joints[t].astype(np.float64)
+            pw = world_joints[t].astype(np.float64)
+            mu_c = pc.mean(axis=0)
+            mu_w = pw.mean(axis=0)
+            H = (pc - mu_c).T @ (pw - mu_w)
+            U, _, Vt = np.linalg.svd(H)
+            R = Vt.T @ U.T
+            if np.linalg.det(R) < 0.0:
+                Vt[-1, :] *= -1.0
+                R = Vt.T @ U.T
+            t_vec = mu_w - R @ mu_c
+            rotations[t] = R.astype(np.float32)
+            positions[t] = t_vec.astype(np.float32)
+
+        if static_camera and n_frames > 1:
+            mean_pos = np.median(positions, axis=0).astype(np.float32)
+            mean_R_raw = rotations.astype(np.float64).mean(axis=0)
+            U, _, Vt = np.linalg.svd(mean_R_raw)
+            mean_R = U @ Vt
+            if np.linalg.det(mean_R) < 0.0:
+                U[:, -1] *= -1.0
+                mean_R = U @ Vt
+            positions[:] = mean_pos
+            rotations[:] = mean_R.astype(np.float32)
+
+        fx = float(K_mat[0, 0]) if K_mat.shape == (3, 3) else float(max(image_width, image_height))
+        fy = float(K_mat[1, 1]) if K_mat.shape == (3, 3) else fx
+        fov_y_deg = float(np.degrees(2.0 * np.arctan((max(image_height, 1) * 0.5) / max(fy, 1.0))))
+        focal_length_mm = float(36.0 * fx / max(float(image_width), 1.0))
+
+        return CameraTrack(
+            positions=positions,
+            rotations=rotations,
+            fov_y_deg=float(np.clip(fov_y_deg, 10.0, 120.0)),
+            focal_length_mm=float(np.clip(focal_length_mm, 8.0, 300.0)),
+            image_width=int(image_width),
+            image_height=int(image_height),
         )
 
     @staticmethod
